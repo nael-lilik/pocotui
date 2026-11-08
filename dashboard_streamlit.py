@@ -1,3 +1,4 @@
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -412,9 +413,23 @@ def live_dashboard():
     render_dashboard()
 
 
+
+def _auth_token(password):
+    return hmac.new(password.encode(), b"pocotui-dashboard", hashlib.sha256).hexdigest()
+
 def authenticated():
     password = os.environ.get("DASHBOARD_PASSWORD", "")
-    if not password or st.session_state.get("dashboard_authenticated"):
+    if not password:
+        return True
+    cookie_token = ""
+    try:
+        cookie_token = st.context.cookies.get("pocotui_auth", "")
+    except Exception:
+        cookie_token = ""
+    if cookie_token and hmac.compare_digest(cookie_token, _auth_token(password)):
+        st.session_state["dashboard_authenticated"] = True
+        return True
+    if st.session_state.get("dashboard_authenticated"):
         return True
 
     st.title("🔐 POCO-TUI Gateway")
@@ -425,6 +440,11 @@ def authenticated():
     if submitted:
         if hmac.compare_digest(supplied, password):
             st.session_state["dashboard_authenticated"] = True
+            token = _auth_token(password)
+            st.markdown(
+                f"<script>document.cookie='pocotui_auth={token};path=/;max-age=2592000;SameSite=Lax;Secure';</script>",
+                unsafe_allow_html=True,
+            )
             st.rerun()
         st.error("Password salah.")
     return False
