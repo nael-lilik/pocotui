@@ -421,12 +421,8 @@ def authenticated():
     password = os.environ.get("DASHBOARD_PASSWORD", "")
     if not password:
         return True
-    cookie_token = ""
-    try:
-        cookie_token = st.context.cookies.get("pocotui_auth", "")
-    except Exception:
-        cookie_token = ""
-    if cookie_token and hmac.compare_digest(cookie_token, _auth_token(password)):
+    token = st.query_params.get("auth", "")
+    if token and hmac.compare_digest(token, _auth_token(password)):
         st.session_state["dashboard_authenticated"] = True
         return True
     if st.session_state.get("dashboard_authenticated"):
@@ -441,10 +437,7 @@ def authenticated():
         if hmac.compare_digest(supplied, password):
             st.session_state["dashboard_authenticated"] = True
             token = _auth_token(password)
-            st.markdown(
-                f"<script>document.cookie='pocotui_auth={token};path=/;max-age=2592000;SameSite=Lax;Secure';</script>",
-                unsafe_allow_html=True,
-            )
+            st.query_params["auth"] = token
             st.rerun()
         st.error("Password salah.")
     return False
