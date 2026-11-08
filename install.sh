@@ -42,7 +42,7 @@ if [ "$UNINSTALL" = 1 ]; then
   rm -f "$PREFIX/bin/pocotui.py" "$PREFIX/bin/serve_dashboard.py" \
     "$PREFIX/bin/dashboard_streamlit.py" "$PREFIX/bin/dashboard.html" \
     "$PREFIX/bin/pocotui-dashboard" "$PREFIX/bin/pocotui_dashboard.py" \
-    "$PREFIX/bin/camera_stream.py" "$PREFIX/bin/telegram-bot"
+    "$PREFIX/bin/camera_stream.py" "$PREFIX/bin/captive_portal.py" "$PREFIX/bin/telegram-bot"
   if [ -f "$DASHBOARD_UNIT" ]; then
     systemctl disable --now pocotui-dashboard.service 2>/dev/null || true
     rm -f "$DASHBOARD_UNIT"; systemctl daemon-reload 2>/dev/null || true
@@ -96,6 +96,8 @@ echo "[2/3] Memasang program ke $PREFIX/bin"
 mkdir -p "$PREFIX/bin" /etc/pocotui
 install -m 755 "$DIR/pocotui.py" "$PREFIX/bin/pocotui"
 install -m 644 "$DIR/pocotui.py" "$PREFIX/bin/pocotui.py"
+install -m 644 "$DIR/pocotui_env.py" "$PREFIX/bin/pocotui_env.py"
+install -m 644 "$DIR/captive_portal.py" "$PREFIX/bin/captive_portal.py"
 install -m 644 "$DIR/camera_stream.py" "$PREFIX/bin/camera_stream.py"
 install -m 644 "$DIR/serve_dashboard.py" "$PREFIX/bin/serve_dashboard.py"
 install -m 644 "$DIR/dashboard_streamlit.py" "$PREFIX/bin/dashboard_streamlit.py"

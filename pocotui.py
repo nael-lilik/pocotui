@@ -1126,11 +1126,22 @@ class Hotspot:
             "log-facility=%s/dnsmasq.log" % RUN,
             "log-dhcp",
         ]
-        if self.cfg.get("captive_portal"):
+        try:
+            captive = bool(self.cfg.get("captive_portal")) if hasattr(self.cfg, "get") else bool(self.cfg["captive_portal"])
+        except Exception:
+            try:
+                captive = bool(getattr(self.cfg, "captive_portal", False))
+            except Exception:
+                captive = False
+        if captive:
             lines = [l for l in lines if not l.startswith("server=")]
             lines += ["address=/#/%s" % gw]
         else:
-            lines += ["server=%s" % d for d in self.cfg["dns"]]
+            try:
+                dns_list = self.cfg.get("dns") if hasattr(self.cfg, "get") else self.cfg["dns"]
+            except Exception:
+                dns_list = getattr(self.cfg, "dns", ["8.8.8.8", "1.1.1.1"])
+            lines += ["server=%s" % d for d in dns_list]
         with open("%s/dnsmasq.conf" % RUN, "w") as f:
             f.write("\n".join(lines) + "\n")
 
@@ -3117,6 +3128,17 @@ def dashboard_menu(app):
     systemd_unit = "/etc/systemd/system/pocotui-dashboard.service"
     openrc_service = "/etc/init.d/pocotui-dashboard"
 
+    def _script_path(name):
+        candidates = [
+            os.path.join("/usr/local/bin", name),
+            os.path.join("/usr/bin", name),
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), name),
+        ]
+        for path in candidates:
+            if os.path.isfile(path):
+                return path
+        return candidates[-1]
+
     def service_manager():
         if os.path.isfile(systemd_unit) and which("systemctl"):
             return "systemctl"
@@ -3174,7 +3196,7 @@ def dashboard_menu(app):
         if not which("streamlit"):
             a.toast("Streamlit tidak ditemukan; pasang dependency dashboard", "bad", 8)
             return
-        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pocotui_dashboard.py")
+        script = _script_path("pocotui_dashboard.py")
         log_path = os.path.join(RUN, "dashboard.log")
 
         def launch():
@@ -3258,6 +3280,17 @@ def camera_menu(app):
     port = os.environ.get("CAMERA_PORT", "8090")
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "camera_stream.py")
 
+    def _script_path(name):
+        candidates = [
+            os.path.join("/usr/local/bin", name),
+            os.path.join("/usr/bin", name),
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), name),
+        ]
+        for path in candidates:
+            if os.path.isfile(path):
+                return path
+        return candidates[-1]
+
     def camera_pid():
         try:
             pid = int(rd(pid_path))
@@ -3284,6 +3317,7 @@ def camera_menu(app):
         if not which("ffmpeg"):
             a.toast("ffmpeg tidak ditemukan; pasang ffmpeg untuk kamera", "bad", 8)
             return
+        script = _script_path("camera_stream.py")
 
         def launch():
             env = os.environ.copy()
