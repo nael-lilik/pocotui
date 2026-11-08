@@ -3525,6 +3525,8 @@ def wifi_menu(app):
              value=lambda a: "virtual %s" % a.cfg["ap_name"] if a.cfg["virtual_ap"] else "wlan0 langsung"),
         Item("Kunci BSSID upstream WiFi", toggle_wifi_bssid_lock,
              value=lambda a: "ON" if a.cfg["wifi_lock_bssid"] else "OFF"),
+        Item("Captive portal (DNS hijack)", lambda a: toggle(a, "captive_portal"),
+             value=lambda a: "ON" if a.cfg["captive_portal"] else "OFF"),
         Item("Interface WiFi induk", pick_wlan, value=lambda a: a.cfg["wlan"]),
         Item("Terapkan (restart hotspot)", lambda a: restart_hotspot(a), enabled=a.hs.state == "on"),
     ])
