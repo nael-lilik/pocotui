@@ -63,40 +63,12 @@ ENV_FILES = (
 )
 
 
-def load_project_env():
-    paths = []
-    configured_path = os.environ.get("POCOTUI_ENV_FILE")
-    if configured_path:
-        paths.append(configured_path)
-    paths.extend(ENV_FILES)
-    for path in dict.fromkeys(paths):
-        try:
-            with open(path) as env_file:
-                for number, line in enumerate(env_file, 1):
-                    line = line.strip()
-                    if not line or line.startswith("#"):
-                        continue
-                    if line.startswith("export "):
-                        line = line[7:].lstrip()
-                    if "=" not in line:
-                        raise ValueError("%s:%d: expected KEY=VALUE" % (path, number))
-                    key, raw_value = line.split("=", 1)
-                    key = key.strip()
-                    if not key or not (key[0].isalpha() or key[0] == "_") or not all(
-                            char.isalnum() or char == "_" for char in key):
-                        raise ValueError("%s:%d: invalid environment variable name" % (path, number))
-                    try:
-                        values = shlex.split(raw_value, comments=True)
-                    except ValueError as error:
-                        raise ValueError("%s:%d: %s" % (path, number, error)) from error
-                    if len(values) > 1:
-                        raise ValueError("%s:%d: quote values containing spaces" % (path, number))
-                    os.environ.setdefault(key, values[0] if values else "")
-            return path
-        except FileNotFoundError:
-            continue
-    return None
-
+try:
+    from pocotui_env import load_project_env
+except ImportError:
+    import sys
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from pocotui_env import load_project_env
 
 load_project_env()
 APN = os.environ.get("APN", "")
@@ -3685,7 +3657,7 @@ class App:
                                     and not os.path.isfile(cpu_state_path) else None)
         self.cpu_profile_pending = None
         self.cpu_profile_retry_after = 0.0
-        self.top_margin = 4
+        self.top_margin = 12
         self.scr = None
         self.set_symbols()
 
