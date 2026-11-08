@@ -694,6 +694,7 @@ DEFAULTS = dict(
     lte_profile="",
     wifi_lock_bssid=True, idle_hotspot_timeout=1800, low_battery_shutdown=True,
     cpu_profile="balanced", auto_eco_battery=True,
+    captive_portal=False,
 )
 
 
@@ -1125,7 +1126,11 @@ class Hotspot:
             "log-facility=%s/dnsmasq.log" % RUN,
             "log-dhcp",
         ]
-        lines += ["server=%s" % d for d in self.cfg["dns"]]
+        if self.cfg.get("captive_portal"):
+            lines = [l for l in lines if not l.startswith("server=")]
+            lines += ["address=/#/%s" % gw]
+        else:
+            lines += ["server=%s" % d for d in self.cfg["dns"]]
         with open("%s/dnsmasq.conf" % RUN, "w") as f:
             f.write("\n".join(lines) + "\n")
 
