@@ -150,17 +150,22 @@ Untuk akses dari perangkat lain, `CAMERA_HOST=0.0.0.0` dan sertifikat TLS juga d
 
 ## 7. Mode kiosk di layar HP
 
-Mode kiosk menampilkan dashboard web layar penuh langsung di layar HP, misalnya untuk dipajang.
+Mode kiosk menampilkan dashboard web layar penuh langsung di layar HP, lengkap dengan layar sentuh dan
+keyboard virtual.
 
 1. Di TUI: Menu > **Sistem > Mode kiosk (dashboard layar penuh)**.
-2. Saat pertama kali, TUI menawarkan memasang paket yang dibutuhkan (`cage`, `chromium`, `font-noto`,
-   `seatd`, lalu Streamlit; bisa ratusan MB, butuh internet). Pilih **YA, lanjutkan** dan tunggu sampai
-   selesai. Alternatifnya, pasang dari terminal: `sudo ./install.sh --kiosk`.
-3. Konfirmasi untuk menampilkan dashboard. TUI tertutup dan dashboard tampil. Login dilakukan otomatis.
-   Hotspot tetap berjalan.
-4. **Tahan POWER ±3 detik** untuk kembali ke TUI.
+2. Saat pertama kali, TUI menawarkan memasang paket yang dibutuhkan (`sway`, `wvkbd-mobintl`, `chromium`,
+   `font-noto`, `seatd`, lalu Streamlit; bisa ratusan MB, butuh internet). Pilih **YA, lanjutkan** dan tunggu
+   sampai selesai. Alternatifnya, dari terminal: `sudo ./install.sh --kiosk`.
+3. Konfirmasi untuk menampilkan dashboard. TUI tertutup dan dashboard tampil; login dilakukan otomatis dan
+   hotspot tetap berjalan.
+4. Gunakan layar sentuh seperti biasa. Keyboard virtual muncul sendiri saat kolom teks disentuh; tekan
+   **VOL+** untuk membuka/menutupnya secara manual.
+5. **Tahan POWER ±3 detik** untuk kembali ke TUI.
 
-Masalah tampilan: lihat `/run/pocotui/kiosk.log`.
+Layar sentuh tidak merespons? Lihat `/run/pocotui/kiosk.log`: di awal tercatat daftar perangkat input dan
+mana yang dikenali sebagai layar sentuh. Keyboard tidak muncul? Pastikan `wvkbd-mobintl` terpasang dan
+compositor yang dipakai `sway` (bukan `cage`).
 
 ## 8. Captive portal untuk tamu
 

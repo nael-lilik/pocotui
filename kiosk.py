@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
 """Mode kiosk POCO-TUI: dashboard web layar penuh di layar HP.
 
-Diluncurkan dari menu TUI (Sistem > Mode kiosk). Menjalankan compositor Wayland `cage`
-dengan browser layar penuh yang membuka dashboard web lokal. Hotspot tetap berjalan.
+Diluncurkan dari menu TUI (Sistem > Mode kiosk). Menjalankan compositor Wayland dengan browser
+layar penuh yang membuka dashboard web lokal. Hotspot tetap berjalan.
+
+- `sway` (disarankan): layar sentuh + keyboard virtual `wvkbd` yang muncul otomatis saat kolom teks
+  disentuh (input-method) dan bisa dibuka/ditutup dengan VOL+.
+- `cage` (cadangan): layar sentuh saja; cage tidak mendukung layer-shell sehingga keyboard virtual
+  tidak bisa tampil.
+
 Tahan tombol POWER ~3 detik untuk kembali ke TUI.
 
 Bisa juga dijalankan manual dari tty: `sudo pocotui-kiosk`.
@@ -14,6 +20,7 @@ import json
 import os
 import secrets
 import select
+import shlex
 import shutil
 import signal
 import ssl
@@ -28,15 +35,20 @@ pocotui.load_project_env()
 
 HOLD_SECONDS = 3.0
 TOKEN_SECONDS = 24 * 3600
+CHROMIUM_ARGS = [
+    "--no-first-run", "--noerrdialogs", "--disable-infobars", "--disable-session-crashed-bubble",
+    "--ozone-platform=wayland",
+    "--touch-events=enabled",                       # sentuhan sebagai touch, bukan mouse
+    "--enable-wayland-ime", "--wayland-text-input-version=3",   # keyboard virtual otomatis
+]
 BROWSERS = (
-    # (perintah, argumen kiosk) - chromium paling andal untuk kiosk di Wayland.
-    ("chromium", ["--kiosk", "--no-first-run", "--noerrdialogs", "--disable-infobars",
-                  "--disable-session-crashed-bubble", "--ozone-platform=wayland"]),
-    ("chromium-browser", ["--kiosk", "--no-first-run", "--noerrdialogs", "--disable-infobars",
-                          "--disable-session-crashed-bubble", "--ozone-platform=wayland"]),
-    ("firefox", ["--kiosk"]),
-    ("firefox-esr", ["--kiosk"]),
+    # chromium paling andal untuk kiosk di Wayland (sentuhan + input method).
+    ("chromium", CHROMIUM_ARGS),
+    ("chromium-browser", CHROMIUM_ARGS),
+    ("firefox", []),
+    ("firefox-esr", []),
 )
+KEYBOARDS = ("wvkbd-mobintl", "wvkbd-deskintl", "wvkbd")
 
 
 def log(msg):
@@ -53,6 +65,23 @@ def find_browser():
             return name, path, args
     if wanted and shutil.which(wanted):
         return wanted, shutil.which(wanted), []
+    return None
+
+
+def find_compositor():
+    """KIOSK_COMPOSITOR=sway|cage; otomatis: sway (sentuh + keyboard virtual) lalu cage."""
+    wanted = os.environ.get("KIOSK_COMPOSITOR", "").strip().lower()
+    for name in ((wanted,) if wanted else ("sway", "cage")):
+        if shutil.which(name):
+            return name
+    return None
+
+
+def find_keyboard():
+    for name in KEYBOARDS:
+        path = shutil.which(name)
+        if path:
+            return path
     return None
 
 
@@ -93,8 +122,8 @@ def seat_wrapper(start_service=False):
 def missing_requirements():
     """Daftar paket yang kurang; kosong berarti kiosk bisa dijalankan."""
     missing = []
-    if not shutil.which("cage"):
-        missing.append("cage")
+    if not find_compositor():
+        missing.append("sway (atau cage)")
     if seat_wrapper() is None and not shutil.which("seatd"):
         missing.append("seatd (apk add seatd)")
     if not find_browser():
@@ -185,9 +214,27 @@ def revoke_token(token):
 
 
 # -- tombol POWER -----------------------------------------------------------------
+def is_touch_device(path):
+    """Perangkat dengan sumbu ABS (layar sentuh) tidak boleh di-grab: compositor butuh event-nya."""
+    abs_caps = pocotui.rd("/sys/class/input/%s/device/capabilities/abs" % os.path.basename(path))
+    return bool(abs_caps.strip().strip("0 "))
+
+
+def log_input_devices():
+    """Catat perangkat input ke kiosk.log untuk diagnosis layar sentuh."""
+    for ev in sorted(os.listdir("/sys/class/input")) if os.path.isdir("/sys/class/input") else []:
+        if not ev.startswith("event"):
+            continue
+        name = pocotui.rd("/sys/class/input/%s/device/name" % ev)
+        touch = "sentuh" if is_touch_device("/dev/input/" + ev) else "-"
+        log("input %s: %s (%s)" % (ev, name, touch))
+
+
 def open_power_keys():
     fds = []
     for path, _name, can_grab in pocotui.find_key_devices():
+        if is_touch_device(path):
+            can_grab = False
         try:
             fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
         except OSError:
@@ -202,8 +249,19 @@ def open_power_keys():
     return fds
 
 
+def toggle_keyboard():
+    """VOL+: buka/tutup keyboard virtual (wvkbd: SIGRTMIN = toggle)."""
+    for name in KEYBOARDS:
+        out = subprocess.run(["pgrep", "-x", name], capture_output=True, text=True).stdout
+        for pid in out.split():
+            try:
+                os.kill(int(pid), signal.SIGRTMIN)
+            except (OSError, ValueError):
+                pass
+
+
 def power_held(fds, state):
-    """Baca event; True jika POWER sudah ditahan >= HOLD_SECONDS."""
+    """Baca event; True jika POWER sudah ditahan >= HOLD_SECONDS. VOL+ membuka/menutup keyboard."""
     if not fds:                 # tanpa tombol: tetap kiosk sampai browser/cage berhenti
         time.sleep(0.2)
         return False
@@ -218,6 +276,8 @@ def power_held(fds, state):
             continue
         for off in range(0, len(data) - pocotui.EVENT.size + 1, pocotui.EVENT.size):
             _, _, typ, code, val = pocotui.EVENT.unpack_from(data, off)
+            if typ == pocotui.EV_KEY and code == pocotui.KEY_VOLUP and val == 1:
+                toggle_keyboard()
             if typ == pocotui.EV_KEY and code == pocotui.KEY_POWER:
                 if val == 1:
                     state["down_at"] = time.monotonic()
@@ -236,24 +296,58 @@ def launch(url):
     os.makedirs(profile, mode=0o700, exist_ok=True)
     env = os.environ.copy()
     env.update({"XDG_RUNTIME_DIR": runtime, "HOME": profile, "MOZ_ENABLE_WAYLAND": "1"})
+    compositor = find_compositor()
     browser = [path] + args
     if name.startswith("chromium"):
+        # sway: jendela app biasa (bukan --kiosk/fullscreen) agar keyboard virtual mendorong
+        # halaman ke atas, tidak menutupinya. cage: --kiosk layar penuh.
+        browser.append("--app=%s" % url if compositor == "sway" else "--kiosk")
         browser += ["--user-data-dir=%s" % profile]
         if os.geteuid() == 0:
             browser.append("--no-sandbox")       # chromium menolak jalan sebagai root tanpa ini
         if url.startswith("https"):
             browser.append("--ignore-certificate-errors")   # sertifikat self-signed, hanya 127.0.0.1
     else:
-        browser += ["--profile", profile]
-    browser.append(url)
-    log("menjalankan %s di cage" % name)
+        browser += ["--kiosk", "--profile", profile, url]
     seat = seat_wrapper(start_service=True)
     if seat is None:
-        raise RuntimeError("tidak ada seat untuk cage: pasang seatd (apk add seatd)")
+        raise RuntimeError("tidak ada seat untuk %s: pasang seatd (apk add seatd)" % compositor)
     log("seat: %s" % (" ".join(seat) if seat else "seatd/logind yang sudah berjalan"))
-    return subprocess.Popen(seat + ["cage", "-s", "--"] + browser, env=env,
+    log_input_devices()
+    if compositor == "sway":
+        command = seat + ["sway", "-c", write_sway_config(browser)]
+        if not find_keyboard():
+            log("wvkbd tidak ada: keyboard virtual tidak tersedia (apk add wvkbd-mobintl)")
+    else:
+        log("cage: layar sentuh saja, tanpa keyboard virtual (pasang sway + wvkbd-mobintl)")
+        command = seat + ["cage", "-s", "--"] + browser
+    log("menjalankan %s di %s" % (name, compositor))
+    return subprocess.Popen(command, env=env,
                             stdout=subprocess.DEVNULL, stderr=open(os.path.join(pocotui.RUN, "kiosk.log"), "ab"),
                             start_new_session=True)
+
+
+def write_sway_config(browser):
+    """Konfigurasi sway khusus kiosk: tanpa bar/border, keyboard virtual tersembunyi, keluar
+    saat browser ditutup."""
+    keyboard = find_keyboard()
+    lines = [
+        "# Dibuat otomatis oleh POCO-TUI kiosk.py",
+        "default_border none",
+        "default_floating_border none",
+        "hide_edge_borders both",
+        "focus_follows_mouse no",
+        "seat * hide_cursor 1000",
+        "output * bg #07111c solid_color",
+        "input type:touch events enabled",
+    ]
+    if keyboard:
+        # --auto: muncul sendiri saat kolom teks disentuh (input-method-v2); --hidden: awal tersembunyi.
+        lines.append("exec %s --hidden --auto" % shlex.quote(keyboard))
+    lines.append("exec sh -c %s" % shlex.quote("%s; swaymsg exit" % shlex.join(browser)))
+    path = os.path.join(pocotui.RUN, "kiosk-sway.conf")
+    pocotui.write_private(path, "\n".join(lines) + "\n")
+    return path
 
 
 def stop(proc):

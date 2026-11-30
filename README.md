@@ -79,7 +79,7 @@ Menjalankan ulang wizard aman: nilai lama menjadi default dan `.env` lama dicada
 | `sudo ./install.sh --autostart` | + tampilkan TUI otomatis di layar (tty1) saat boot |
 | `sudo ./install.sh --update` | Pasang ulang program dari source lokal; paket & konfigurasi dipertahankan |
 | `sudo ./install.sh --no-packages` | Lewati pemasangan paket (hanya salin file) |
-| `sudo ./install.sh --kiosk` | + paket mode kiosk (`cage`, `chromium`, `seatd`; bisa ratusan MB) |
+| `sudo ./install.sh --kiosk` | + paket mode kiosk (`sway`, `wvkbd-mobintl`, `chromium`, `seatd`; bisa ratusan MB) |
 | `sudo ./install.sh --auto-update` | Periksa Git tiap jam dan perbarui otomatis |
 | `sudo ./install.sh --no-auto-update` | Matikan auto-update |
 | `sudo ./install.sh --uninstall` | Hapus program, service, auto-update; kembalikan autostart |
@@ -125,6 +125,7 @@ meng-commit file ini; jika token pernah masuk Git, cabut/rotasi token tersebut.
 | `CAMERA_TLS_CERT`, `CAMERA_TLS_KEY` | kosong | Wajib (bersama password) untuk bind selain localhost |
 | `CAMERA_DEVICE`, `CAMERA_WIDTH/HEIGHT/FPS/QUALITY`, `CAMERA_INPUT_FORMAT` | `/dev/video0`, 640×480, 8 | Parameter capture FFmpeg |
 | `KIOSK_BROWSER` | otomatis | `chromium`, `chromium-browser`, `firefox`, atau `firefox-esr` |
+| `KIOSK_COMPOSITOR` | otomatis | `sway` (sentuh + keyboard virtual) atau `cage` (sentuh saja) |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | kosong | Wajib untuk bot Telegram |
 | `TELEGRAM_ALLOWED_USER_ID` | kosong | ID akun yang diizinkan bila bot dipakai di grup |
 | `BOT_LLM` | `auto` | `auto` (LLM hanya bila dikonfigurasi), `off`, `on` |
@@ -202,15 +203,27 @@ Jangan membagikan URL yang berisi token. Dashboard memuat koordinat GPS; jangan 
 
 ### Mode kiosk (dashboard layar penuh)
 
-Menu **Sistem > Mode kiosk** menutup TUI dan menampilkan dashboard web layar penuh di layar HP (compositor
-`cage` + browser, lewat `seatd` bila tidak ada logind). Hotspot tetap berjalan. **Tahan POWER ~3 detik**
-untuk kembali ke TUI. Tombol fisik diambil alih sejak awal sehingga POWER tidak memicu suspend/poweroff.
+Menu **Sistem > Mode kiosk** menutup TUI dan menampilkan dashboard web layar penuh di layar HP. Hotspot tetap
+berjalan. Tombol fisik diambil alih sejak awal sehingga POWER tidak memicu suspend/poweroff; layar sentuh
+tidak pernah diambil alih.
 
-- Pasang paketnya sekali: `sudo ./install.sh --kiosk`.
+| Di mode kiosk | Fungsi |
+|---|---|
+| Sentuh layar | Ketuk, gulir, dan pilih seperti biasa |
+| Sentuh kolom teks | Keyboard virtual (`wvkbd`) muncul otomatis |
+| **VOL+** | Buka/tutup keyboard virtual secara manual |
+| **Tahan POWER ~3 detik** | Kembali ke TUI |
+
+- Compositor: **`sway`** (disarankan: layar sentuh + keyboard virtual) atau `cage` sebagai cadangan (layar
+  sentuh saja; `cage` tidak mendukung layer-shell sehingga keyboard virtual tidak bisa tampil). Pilih manual
+  dengan `KIOSK_COMPOSITOR=sway|cage`.
+- Paket (`sway`, `wvkbd-mobintl`, `chromium`, `font-noto`, `seatd`) ditawarkan untuk dipasang otomatis saat
+  pertama kali memilih mode kiosk, atau pasang manual: `sudo ./install.sh --kiosk`. Pemasangan kiosk yang
+  sudah ada dilengkapi otomatis oleh `install.sh --update`/auto-update.
 - Login dashboard dilakukan otomatis dengan token sementara yang dicabut saat keluar dari kiosk.
-- Jika dashboard belum jalan, kiosk mencoba menyalakan service-nya; jika paket kurang, menu menyebutkan
-  apa yang kurang dan tetap di TUI.
-- Auto-update ditunda selama kiosk tampil. Log browser: `/run/pocotui/kiosk.log`.
+- `cage`/`sway` memakai seat dari seatd (lewat `seatd-launch` bila service seatd tidak berjalan).
+- Auto-update ditunda selama kiosk tampil. Log: `/run/pocotui/kiosk.log` (termasuk daftar perangkat input
+  dan mana yang terdeteksi sebagai layar sentuh).
 
 ### Captive portal
 
@@ -345,6 +358,7 @@ menit tanpa klien. Keduanya bisa diubah di Menu > Sistem; mode `--demo` tidak me
 | Login dashboard kembali ke form | Pastikan `DASHBOARD_SESSION_FILE` bisa ditulis (atau biarkan default) |
 | Mode kiosk tidak mau masuk | Menu menyebut paket yang kurang; `sudo ./install.sh --kiosk`; lihat `/run/pocotui/kiosk.log` |
 | Kiosk: `No backend was able to open a seat` | Pasang seatd: `apk add seatd` (kiosk memakai `seatd-launch`; logind hanya dipakai dari sesi login) |
+| Kiosk: layar sentuh/keyboard tidak jalan | Pakai `sway` + `wvkbd-mobintl` (`sudo ./install.sh --update` melengkapinya); cek daftar input di `/run/pocotui/kiosk.log` |
 | Auto-update tidak jalan | `sudo pocotui-update --check`; `/var/log/pocotui-update.log`; pasang ulang `--auto-update` |
 | Redis `Connection refused` | `rc-service redis status` / `systemctl status redis-server`, cek `REDIS_URL` |
 | Font terlalu kecil/besar | Ubah daftar font di `pocotui-tty`; karakter aneh: Pengaturan > Tampilan & daya > ASCII atau `--ascii` |

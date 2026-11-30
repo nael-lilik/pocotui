@@ -3960,10 +3960,10 @@ def update_menu(app):
 # cmds: tiap grup cukup salah satu perintah tersedia. apk/apt: nama paket. pip: paket Python.
 DEPENDENCIES = {
     "kiosk": {"label": "mode kiosk", "size": "bisa ratusan MB",
-              "cmds": [["cage"], ["chromium", "chromium-browser", "firefox", "firefox-esr"],
-                       ["seatd", "seatd-launch"]],
-              "apk": ["cage", "chromium", "font-noto", "seatd"],
-              "apt": ["cage", "chromium", "fonts-noto-core", "seatd"]},
+              "cmds": [["sway"], ["chromium", "chromium-browser", "firefox", "firefox-esr"],
+                       ["seatd", "seatd-launch"], ["wvkbd-mobintl", "wvkbd-deskintl", "wvkbd"]],
+              "apk": ["sway", "wvkbd-mobintl", "chromium", "font-noto", "seatd"],
+              "apt": ["sway", "wvkbd", "chromium", "fonts-noto-core", "seatd"]},
     "dashboard": {"label": "web dashboard (Streamlit)", "size": "puluhan MB",
                   "cmds": [["streamlit"]], "apk": ["py3-pip"], "apt": ["python3-pip"],
                   "pip": ["streamlit"]},
@@ -4299,7 +4299,7 @@ def system_menu(app):
             if missing:
                 a.toast("Kiosk butuh: %s" % ", ".join(missing), "bad", 8)
                 return
-            confirm(a, "Tampilkan dashboard layar penuh? (tahan POWER 3 dtk untuk kembali)", go)
+            confirm(a, "Dashboard layar penuh? VOL+ keyboard, tahan POWER 3 dtk = kembali", go)
 
         # Paket kiosk lalu Streamlit dipasang otomatis (dengan konfirmasi) bila belum ada.
         require_deps(a, "kiosk", lambda: require_deps(a, "dashboard", ready))
