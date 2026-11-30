@@ -75,9 +75,9 @@ def tg(method, data=None):
         return {"ok": False, "error": str(e)}
 
 
-def run(cmd):
+def run(cmd, timeout=10):
     try:
-        r = subprocess.run(cmd, shell=isinstance(cmd, str), capture_output=True, text=True, timeout=10)
+        r = subprocess.run(cmd, shell=isinstance(cmd, str), capture_output=True, text=True, timeout=timeout)
         return (r.stdout or "") + (r.stderr or "")
     except Exception as e:
         return str(e)
@@ -118,7 +118,7 @@ def ask_llm(prompt):
                                              "Authorization": f"Bearer {os.environ.get('LLM_API_KEY', '')}",
                                              "User-Agent": "curl/8.0"})
         with urllib.request.urlopen(req, timeout=30) as r:
-            return json.loads(r.read())["choices"][0]["message"]["content"]
+            return json.loads(r.read())["choices"][0]["message"].get("content") or ""
     except Exception as e:
         return f"LLM error: {e}"
 
@@ -198,9 +198,9 @@ def handle(text):
     if t in ("/wifiscan", "wifiscan", "/wifi scan", "wifi scan"):
         return run("nmcli dev wifi list 2>&1 || true").strip()[:4000] or "(no output)"
     if t in ("/btscan", "btscan", "/bt scan", "bt scan"):
-        return run("bluetoothctl scan on 2>/dev/null; sleep 8; bluetoothctl devices 2>&1; bluetoothctl scan off 2>/dev/null").strip()[:4000] or "(no output)"
+        return run("bluetoothctl scan on 2>/dev/null; sleep 8; bluetoothctl devices 2>&1; bluetoothctl scan off 2>/dev/null", timeout=20).strip()[:4000] or "(no output)"
     if t in ("/blescan", "blescan", "/ble scan", "ble scan"):
-        return run("bluetoothctl scan on 2>/dev/null; sleep 8; bluetoothctl devices 2>&1 | grep -i 'Device' ; bluetoothctl scan off 2>/dev/null").strip()[:4000] or "(no output)"
+        return run("bluetoothctl scan on 2>/dev/null; sleep 8; bluetoothctl devices 2>&1 | grep -i 'Device' ; bluetoothctl scan off 2>/dev/null", timeout=20).strip()[:4000] or "(no output)"
     if t in ("/hotspot clients", "hotspot clients", "/hotspotclients"):
         return run("ip neigh show dev ap0 2>/dev/null; echo '---'; cat /proc/net/arp 2>/dev/null | grep ap0").strip()[:4000] or "(no clients)"
     if t in ("/help", "help"):
@@ -232,6 +232,16 @@ def self_check():
         time.sleep(60)
 
 
+def respond(text):
+    try:
+        reply = handle(text)
+    except Exception as error:
+        reply = "Error: %s" % error
+    if not isinstance(reply, str) or not reply.strip():
+        reply = "(tidak ada jawaban)"
+    tg("sendMessage", {"chat_id": CHAT_ID, "text": reply[:4000]})
+
+
 def main():
     global OFFSET
     parser = argparse.ArgumentParser(description="POCO-TUI Telegram status bot")
@@ -252,8 +262,8 @@ def main():
                 text = msg.get("text", "")
                 if not text:
                     continue
-                reply = handle(text)
-                tg("sendMessage", {"chat_id": CHAT_ID, "text": reply[:4000]})
+                # Diproses di thread terpisah agar perintah lambat (/btscan) tidak memblokir polling.
+                threading.Thread(target=respond, args=(text,), daemon=True).start()
         time.sleep(1)
 
 

@@ -124,6 +124,7 @@ class CameraServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 def handler_for(config):
     class Handler(http.server.BaseHTTPRequestHandler):
+        timeout = 30
         server_version = "POCO-TUI-Camera"
 
         def log_message(self, fmt, *args):
@@ -265,6 +266,17 @@ def handler_for(config):
     return Handler
 
 
+
+def write_pid_file(path):
+    """Tulis PID tanpa mengikuti symlink (aman untuk path di direktori bersama)."""
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    with os.fdopen(fd, "w", encoding="ascii") as pid:
+        pid.write(str(os.getpid()))
+
 def main():
     config = camera_config()
     if not 1 <= config["port"] <= 65535:
@@ -282,14 +294,16 @@ def main():
     if config["cert"]:
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(config["cert"], config["key"])
-        server.socket = tls.wrap_socket(server.socket, server_side=True)
+        # Handshake ditunda ke thread pekerja (bukan di accept()) agar satu klien diam
+        # tidak membekukan seluruh server.
+        server.socket = tls.wrap_socket(server.socket, server_side=True,
+                                        do_handshake_on_connect=False)
     pid_path = os.environ.get(
         "CAMERA_PID_FILE",
         os.path.join(tempfile.gettempdir(), "pocotui-camera-%d.pid" % os.getuid()),
     )
     os.makedirs(os.path.dirname(pid_path), exist_ok=True)
-    with open(pid_path, "w", encoding="ascii") as pid_file:
-        pid_file.write(str(os.getpid()))
+    write_pid_file(pid_path)
 
     def stop_server(_signum, _frame):
         threading.Thread(target=server.shutdown, daemon=True).start()

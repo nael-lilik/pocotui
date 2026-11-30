@@ -347,6 +347,7 @@ class DashboardServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 def handler_for(config_path, username, password):
     class Handler(http.server.BaseHTTPRequestHandler):
+        timeout = 30
         server_version = "POCO-TUI-Dashboard"
 
         def log_message(self, fmt, *args):
@@ -420,6 +421,17 @@ def handler_for(config_path, username, password):
     return Handler
 
 
+
+def write_pid_file(path):
+    """Tulis PID tanpa mengikuti symlink (aman untuk path di direktori bersama)."""
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    with os.fdopen(fd, "w", encoding="ascii") as pid:
+        pid.write(str(os.getpid()))
+
 def main():
     parser = argparse.ArgumentParser(description="POCO-TUI web dashboard")
     parser.add_argument("--host", default=os.environ.get("DASHBOARD_HOST", "127.0.0.1"))
@@ -450,9 +462,11 @@ def main():
             parser.error("DASHBOARD_TLS_CERT dan DASHBOARD_TLS_KEY harus diatur bersama")
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(certfile=cert_file, keyfile=key_file)
-        server.socket = tls.wrap_socket(server.socket, server_side=True)
-    with open(args.pid_file, "w", encoding="ascii") as pid:
-        pid.write(str(os.getpid()))
+        # Handshake ditunda ke thread pekerja (bukan di accept()) agar satu klien diam
+        # tidak membekukan seluruh server.
+        server.socket = tls.wrap_socket(server.socket, server_side=True,
+                                        do_handshake_on_connect=False)
+    write_pid_file(args.pid_file)
 
     def stop_server(_signum, _frame):
         threading.Thread(target=server.shutdown, daemon=True).start()

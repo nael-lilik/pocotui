@@ -295,7 +295,8 @@ Situs HTTPS tidak bisa dialihkan; buka situs `http://` jika halaman login tidak 
 
 Login dashboard memakai token sesi acak di URL (`?auth=`). Token berlaku 30 hari, disimpan di server
 sebagai hash di `DASHBOARD_SESSION_FILE` (default `~/.pocotui_dashboard_sessions.json`), dan dicabut
-lewat tombol **Keluar**. Jangan membagikan URL yang berisi token.
+lewat tombol **Keluar** (atau **Keluar dari semua perangkat** untuk mencabut semua token). Setelah 5
+percobaan password gagal, login dikunci 5 menit. Jangan membagikan URL yang berisi token.
 
 ## Catatan keamanan
 

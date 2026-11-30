@@ -24,6 +24,7 @@ pocotui.RUN = os.environ.get("POCOTUI_RUN", pocotui.RUN)
 # Password khusus portal (bukan password dashboard admin). Kosong = klik "setuju" saja.
 PORTAL_PASSWORD = os.environ.get("CAPTIVE_PASSWORD", "")
 PORT = pocotui.captive_port()
+BIND = os.environ.get("CAPTIVE_BIND", "")  # diisi IP gateway hotspot oleh POCO-TUI
 MAX_BODY = 4096
 MAX_FAILS = 5
 LOCK_SECONDS = 60
@@ -66,6 +67,8 @@ def record_fail(ip):
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    timeout = 15  # klien lambat/diam tidak menahan thread selamanya
+
     def reply(self, code, body):
         body = body.encode()
         self.send_response(code)
@@ -122,7 +125,7 @@ class Server(socketserver.ThreadingTCPServer):
 
 
 def main():
-    with Server(("", PORT), Handler) as httpd:
+    with Server((BIND, PORT), Handler) as httpd:
         print("Captive portal listening on %d" % PORT, flush=True)
         httpd.serve_forever()
 

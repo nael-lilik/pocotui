@@ -55,11 +55,6 @@ RUN = "/run/pocotui"                   # diatur ulang di main()
 UPSTREAM_TABLE = "202"
 UPSTREAM_RULE_PRIORITY = "100"
 LEGACY_UPSTREAM_RULE_PRIORITIES = ("14200",)
-ENV_FILES = (
-    os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"),
-    "/etc/pocotui/.env",
-    os.path.join(os.getcwd(), ".env"),
-)
 
 
 try:
@@ -699,6 +694,7 @@ DEFAULTS = dict(
 class Config:
     def __init__(self, path):
         self.path = path
+        self.lock = threading.RLock()
         self.d = dict(DEFAULTS)
         self.d["dns"] = list(DEFAULTS["dns"])
         self.d["blocked"] = []
@@ -716,18 +712,23 @@ class Config:
         return self.d[k]
 
     def __setitem__(self, k, v):
-        self.d[k] = v
+        with self.lock:
+            self.d[k] = v
 
     def save(self):
-        try:
-            os.makedirs(os.path.dirname(self.path), exist_ok=True)
-            tmp = self.path + ".tmp"
-            with open(tmp, "w") as f:
-                json.dump(self.d, f, indent=2)
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, self.path)
-        except Exception:
-            pass
+        # Dipanggil dari banyak thread: serialisasi penulisan agar .tmp tidak saling timpa
+        # dan dict tidak berubah saat di-dump.
+        with self.lock:
+            try:
+                data = json.dumps(self.d, indent=2)
+                os.makedirs(os.path.dirname(self.path), exist_ok=True)
+                tmp = self.path + ".tmp"
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w") as f:
+                    f.write(data)
+                os.replace(tmp, self.path)
+            except Exception:
+                pass
 
     def reset(self):
         try:
@@ -913,8 +914,11 @@ class Hotspot:
         self.ap = None
         self.eff = None          # (band, channel) yang benar-benar dipakai
         self.fwd_changed = False
+        self.virtual_created = False   # ap0 dibuat oleh kita (bukan cfg saat ini)
+        self.route_subnet = None       # subnet yang benar-benar dipakai saat start
         self.base = (0, 0)
         self.active_upstream = None
+        self.lock = threading.RLock()  # koordinasi start/stop dengan UpstreamMonitor
         self.adopt()
 
     # -- bantu -------------------------------------------------------------
@@ -926,6 +930,28 @@ class Hotspot:
         p = rdi("%s/%s.pid" % (RUN, name))
         return p if p and os.path.exists("/proc/%d" % p) else None
 
+    def save_state(self):
+        """Simpan apa yang kita ubah di sistem, agar stop setelah TUI di-restart tetap bersih."""
+        data = {"ap": self.ap, "virtual_created": self.virtual_created,
+                "fwd_changed": self.fwd_changed, "subnet": self.route_subnet}
+        try:
+            with open("%s/state.json" % RUN, "w") as f:
+                json.dump(data, f)
+        except OSError:
+            pass
+
+    def load_state(self):
+        try:
+            with open("%s/state.json" % RUN) as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            return
+        self.virtual_created = bool(data.get("virtual_created"))
+        self.fwd_changed = bool(data.get("fwd_changed"))
+        self.route_subnet = data.get("subnet")
+        if data.get("ap"):
+            self.ap = data["ap"]
+
     def adopt(self):
         """Bila TUI di-restart saat hotspot masih hidup."""
         if self.app.demo:
@@ -933,6 +959,7 @@ class Hotspot:
         if self.pid("hostapd") and self.pid("dnsmasq"):
             self.state = "on"
             self.ap = self.ap_iface()
+            self.load_state()
             self.active_upstream = self.upstream_iface(self.ap)
             ok, error = self.set_client_route(self.active_upstream, self.ap)
             if not ok:
@@ -1016,7 +1043,7 @@ class Hotspot:
         return "5", (freq - 5000) // 5
 
     def set_client_route(self, upstream, ap):
-        subnet = str(self.net())
+        subnet = self.route_subnet or str(self.net())
         route_args = ["ip", "-4", "route", "replace", subnet, "dev", ap,
                       "table", UPSTREAM_TABLE]
         rc, out = sh(route_args, timeout=3)
@@ -1100,10 +1127,14 @@ class Hotspot:
                            % (current, conflict[0], conflict[1]))
 
     def clear_client_route(self, ap):
-        subnet = str(self.net())
+        # Hapus berdasarkan prioritas + tabel (bukan subnet cfg saat ini), supaya rule dari
+        # subnet lama ikut terhapus jika subnet diubah saat hotspot menyala.
         for priority in (UPSTREAM_RULE_PRIORITY,) + LEGACY_UPSTREAM_RULE_PRIORITIES:
-            sh(["ip", "-4", "rule", "del", "from", subnet, "table", UPSTREAM_TABLE,
-                "priority", priority], timeout=3)
+            for _ in range(8):
+                rc, _out = sh(["ip", "-4", "rule", "del", "table", UPSTREAM_TABLE,
+                               "priority", priority], timeout=3)
+                if rc:
+                    break
         sh(["ip", "-4", "route", "flush", "table", UPSTREAM_TABLE], timeout=3)
 
     def net(self):
@@ -1206,6 +1237,16 @@ class Hotspot:
                 ]
             else:
                 forward_rules = [["iifname", ap, "counter", "drop", "comment", "pocotui"]]
+            # Integrasi butuh table inet filter; buat jika ruleset distro tidak menyediakannya.
+            if sh(["nft", "list", "table", "inet", "filter"])[0]:
+                sh(["nft", "add", "table", "inet", "filter"])
+            for chain, hook in (("input", "input"), ("forward", "forward")):
+                if sh(["nft", "list", "chain", "inet", "filter", chain])[0]:
+                    rc, output = sh(["nft", "add", "chain", "inet", "filter", chain,
+                                     "{ type filter hook %s priority 0; policy accept; }" % hook])
+                    if rc:
+                        raise RuntimeError("nft: gagal membuat chain inet filter %s: %s"
+                                           % (chain, output[-120:]))
             integration_rules = [
                 ["nft", "insert", "rule", "inet", "filter", "input",
                  "iifname", ap, "counter", "accept", "comment", "pocotui"],
@@ -1271,6 +1312,9 @@ class Hotspot:
                     "iptables -A POCOTUI_FWD %s -o %s -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT" % (i, ap),
                     "iptables -t nat -A POCOTUI -s %s %s -j MASQUERADE" % (net, o),
                 ]
+            else:
+                # Sama dengan jalur nft: NAT mati = klien tidak diteruskan ke luar.
+                cmds.append("iptables -A POCOTUI_FWD -i %s -j DROP" % ap)
             cmds += ["iptables -I FORWARD -j POCOTUI_FWD",
                      "iptables -t nat -I POSTROUTING -j POCOTUI"]
             for c in cmds:
@@ -1282,26 +1326,30 @@ class Hotspot:
 
     def fw_clear(self, ap=None):
         if which("iptables"):
+            # Lompatan PREROUTING captive dihapus apa pun nama interface-nya (ap bisa None).
+            _, rules = sh(["iptables", "-t", "nat", "-S", "PREROUTING"])
+            for line in rules.splitlines():
+                if line.startswith("-A PREROUTING") and "POCOTUI_CPNAT" in line:
+                    sh(["iptables", "-t", "nat", "-D"] + line.split()[1:])
             for c in ["iptables -D INPUT -j POCOTUI_IN", "iptables -F POCOTUI_IN",
                       "iptables -X POCOTUI_IN", "iptables -D FORWARD -j POCOTUI_FWD",
                       "iptables -F POCOTUI_FWD", "iptables -X POCOTUI_FWD",
+                      "iptables -F POCOTUI_CP", "iptables -X POCOTUI_CP",
                       "iptables -t nat -D POSTROUTING -j POCOTUI",
                       "iptables -t nat -F POCOTUI", "iptables -t nat -X POCOTUI",
-                      "iptables -F POCOTUI_CP", "iptables -X POCOTUI_CP",
-                      "iptables -t nat -D PREROUTING -i %s -j POCOTUI_CPNAT" % (ap or ""),
                       "iptables -t nat -F POCOTUI_CPNAT", "iptables -t nat -X POCOTUI_CPNAT"]:
                 sh(c)
         if which("nft"):
-            if ap:
-                for chain in ("input", "forward"):
-                    _, output = sh(["nft", "-a", "list", "chain", "inet", "filter", chain])
-                    for line in output.splitlines():
-                        if 'comment "pocotui"' not in line:
-                            continue
-                        handle = re.search(r"# handle (\d+)", line)
-                        if handle:
-                            sh(["nft", "delete", "rule", "inet", "filter", chain,
-                                "handle", handle.group(1)])
+            # Rule ditandai comment "pocotui"; dihapus tanpa bergantung pada nama ap.
+            for chain in ("input", "forward"):
+                _, output = sh(["nft", "-a", "list", "chain", "inet", "filter", chain])
+                for line in output.splitlines():
+                    if 'comment "pocotui"' not in line:
+                        continue
+                    handle = re.search(r"# handle (\d+)", line)
+                    if handle:
+                        sh(["nft", "delete", "rule", "inet", "filter", chain,
+                            "handle", handle.group(1)])
             sh("nft delete table ip pocotui")
 
     # -- start / stop --------------------------------------------------------
@@ -1334,7 +1382,11 @@ class Hotspot:
             ap = c["ap_name"] if virtual else phy
             self.ap = ap
             self.eff = (c["band"], int(c["channel"]))
-            self._cleanup(ap, quiet=True)
+            self.load_state()
+            self._cleanup(self.ap or ap, quiet=True)
+            self.ap = ap
+            self.virtual_created = virtual
+            self.route_subnet = str(self.net())
             os.makedirs(RUN, exist_ok=True)
             up = self.upstream_iface(ap) if c["upstream"] == "auto" else c["upstream"]
             up_rule = None if c["upstream"] == "auto" else c["upstream"]
@@ -1407,6 +1459,7 @@ class Hotspot:
             if prev != "1":
                 wr("/proc/sys/net/ipv4/ip_forward", "1")
                 self.fwd_changed = True
+            self.save_state()
             ok, route_error = self.set_client_route(up, ap)
             if not ok:
                 raise RuntimeError("gagal mengatur jalur upstream klien: %s" % route_error)
@@ -1435,6 +1488,7 @@ class Hotspot:
         env = os.environ.copy()
         env["POCOTUI_RUN"] = RUN
         env["CAPTIVE_PORT"] = str(captive_port())
+        env["CAPTIVE_BIND"] = str(self.gw())
         log = open("%s/captive.log" % RUN, "ab")
         proc = subprocess.Popen([sys.executable, script], env=env, stdout=log, stderr=log,
                                 stdin=subprocess.DEVNULL, start_new_session=True)
@@ -1446,6 +1500,10 @@ class Hotspot:
             raise RuntimeError("captive portal gagal: %s" % tail[0][-90:])
 
     def _cleanup(self, ap, quiet=False):
+        with self.lock:
+            self._cleanup_locked(ap)
+
+    def _cleanup_locked(self, ap):
         for n in ("dnsmasq", "hostapd", "captive"):
             p = self.pid(n)
             if p:
@@ -1461,18 +1519,24 @@ class Hotspot:
         if self.fwd_changed:
             wr("/proc/sys/net/ipv4/ip_forward", "0")
             self.fwd_changed = False
-        if ap and self.cfg["virtual_ap"] and ap == self.cfg["ap_name"]:
+        if ap and self.virtual_created:
             sh("ip link set %s down" % ap)          # hanya ap0 yang dihapus; wlan0 aman
             sh("iw dev %s del" % ap)
         elif ap:
             sh("ip addr flush dev %s" % ap)
             if which("nmcli"):
                 sh("nmcli dev set %s managed yes" % ap)
+        self.virtual_created = False
+        self.route_subnet = None
         for n in ("dnsmasq", "hostapd", "captive"):
             try:
                 os.remove("%s/%s.pid" % (RUN, n))
             except OSError:
                 pass
+        try:
+            os.remove("%s/state.json" % RUN)
+        except OSError:
+            pass
 
     def stop(self):
         self.state = "stopping"
@@ -1581,15 +1645,21 @@ class UpstreamMonitor(threading.Thread):
         upstream = hs.select_auto_upstream(hs.ap, prefer_wifi=bool(wifi), exclude_ifaces=excluded)
         if upstream == hs.active_upstream:
             return
-        ok, error = hs.set_client_route(upstream, hs.ap)
+        with hs.lock:
+            # Hotspot bisa saja dimatikan/di-restart selama langkah lambat di atas
+            # (LTE, ping); jangan pasang ulang route ke hotspot yang sudah berhenti.
+            if hs.state != "on":
+                return
+            ok, error = hs.set_client_route(upstream, hs.ap)
+            if ok:
+                old = hs.active_upstream
+                hs.active_upstream = upstream
         if not ok:
             if error != self.last_route_error:
                 self.app.log("ERR pindah upstream %s: %s" % (upstream or "(none)", error))
                 self.last_route_error = error
             return
         self.last_route_error = None
-        old = hs.active_upstream
-        hs.active_upstream = upstream
         self.app.log("upstream otomatis: %s -> %s" % (old or "(none)", upstream or "(none)"))
 
     def sync_radio(self, hs):
@@ -4265,8 +4335,14 @@ class App:
         if self.display.blanked:
             self.display.blank(False, self.cfg["brightness"])
         self.cfg.save()
-        if self.stop_on_exit and self.hs.state == "on":
-            self.hs.stop()
+        if self.stop_on_exit:
+            # Tunggu start/stop yang sedang berjalan selesai, lalu bersihkan juga
+            # hotspot yang gagal setengah jalan (state error).
+            deadline = time.time() + 30
+            while self.hs.state in ("starting", "stopping") and time.time() < deadline:
+                time.sleep(0.2)
+            if self.hs.state in ("on", "error", "starting"):
+                self.hs.stop()
 
 
 def main():
