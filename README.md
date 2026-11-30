@@ -282,6 +282,21 @@ start pertama** — lihat/ubah di Menu. Jangan memakai sandi bawaan yang umum.
   di skrip itu bila perlu. Karakter aneh? Menu > Tampilan > Karakter: ASCII (atau `--ascii`).
 - **UI grafis (phosh/sxmo) bentrok** — TUI ini untuk konsol; pakai UI `console` atau matikan display manager.
 
+### Captive portal
+
+Menu WiFi > **Captive portal** (lalu *Terapkan*) membuat klien hotspot harus login dulu sebelum
+mendapat internet. Saat hotspot aktif, POCO-TUI menjalankan `captive_portal.py` di port `CAPTIVE_PORT`
+(default 8088). Permintaan HTTP (port 80) dari klien yang belum login dialihkan ke portal, sedangkan
+forwarding lainnya diblokir. DNS tetap berjalan normal agar deteksi captive portal di HP/laptop bekerja.
+Setelah login, IP klien diizinkan selama 12 jam (nftables). Dengan iptables, izin berlaku sampai hotspot
+dimulai ulang. Isi `CAPTIVE_PASSWORD` untuk mewajibkan password; jika kosong, klien cukup menekan
+"Setuju". Password portal terpisah dari `DASHBOARD_PASSWORD`, jadi jangan memakai password admin.
+Situs HTTPS tidak bisa dialihkan; buka situs `http://` jika halaman login tidak muncul otomatis.
+
+Login dashboard memakai token sesi acak di URL (`?auth=`). Token berlaku 30 hari, disimpan di server
+sebagai hash di `DASHBOARD_SESSION_FILE` (default `~/.pocotui_dashboard_sessions.json`), dan dicabut
+lewat tombol **Keluar**. Jangan membagikan URL yang berisi token.
+
 ## Catatan keamanan
 
 Program mengubah jaringan dan firewall sebagai root. Hotspot dengan WPA2 + sandi acak aman untuk

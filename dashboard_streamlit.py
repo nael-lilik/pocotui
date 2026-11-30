@@ -4,6 +4,7 @@ import ipaddress
 import json
 import math
 import os
+import secrets
 import ssl
 import time
 import urllib.parse
@@ -414,17 +415,69 @@ def live_dashboard():
 
 
 
-def _auth_token(password):
-    return hmac.new(password.encode(), b"pocotui-dashboard", hashlib.sha256).hexdigest()
+SESSION_SECONDS = 30 * 24 * 3600
+SESSION_FILE = os.environ.get(
+    "DASHBOARD_SESSION_FILE",
+    os.path.join(os.path.expanduser("~"), ".pocotui_dashboard_sessions.json"),
+)
+
+
+def _hash(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _load_sessions():
+    try:
+        with open(SESSION_FILE) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    now = time.time()
+    return {k: v for k, v in data.items() if isinstance(v, (int, float)) and v > now}
+
+
+def _save_sessions(sessions):
+    tmp = SESSION_FILE + ".tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(sessions, f)
+        os.replace(tmp, SESSION_FILE)
+    except OSError:
+        pass
+
+
+def _new_session():
+    token = secrets.token_urlsafe(32)
+    sessions = _load_sessions()
+    sessions[_hash(token)] = time.time() + SESSION_SECONDS
+    _save_sessions(sessions)
+    return token
+
+
+def _valid_session(token):
+    return bool(token) and _hash(token) in _load_sessions()
+
+
+def _end_session(token):
+    sessions = _load_sessions()
+    if sessions.pop(_hash(token), None) is not None:
+        _save_sessions(sessions)
+
 
 def authenticated():
     password = os.environ.get("DASHBOARD_PASSWORD", "")
     if not password:
         return True
+    # Cookie tidak tersedia di Streamlit, jadi token sesi dibawa di URL (?auth=).
+    # Token acak, kedaluwarsa 30 hari, disimpan di server sebagai hash dan dicabut saat keluar.
     token = st.query_params.get("auth", "")
-    if token and hmac.compare_digest(token, _auth_token(password)):
+    if _valid_session(token):
         st.session_state["dashboard_authenticated"] = True
         return True
+    if token:
+        del st.query_params["auth"]
+        st.session_state.pop("dashboard_authenticated", None)
     if st.session_state.get("dashboard_authenticated"):
         return True
 
@@ -434,14 +487,25 @@ def authenticated():
         supplied = st.text_input("Password", type="password")
         submitted = st.form_submit_button("Masuk")
     if submitted:
-        if hmac.compare_digest(supplied, password):
+        if hmac.compare_digest(supplied.encode(), password.encode()):
             st.session_state["dashboard_authenticated"] = True
-            token = _auth_token(password)
-            st.query_params["auth"] = token
+            st.query_params["auth"] = _new_session()
             st.rerun()
+        time.sleep(1)
         st.error("Password salah.")
     return False
 
 
+def logout_button():
+    if not os.environ.get("DASHBOARD_PASSWORD"):
+        return
+    if st.button("Keluar"):
+        _end_session(st.query_params.get("auth", ""))
+        st.query_params.clear()
+        st.session_state.pop("dashboard_authenticated", None)
+        st.rerun()
+
+
 if authenticated():
+    logout_button()
     live_dashboard()
