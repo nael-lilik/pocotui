@@ -189,7 +189,7 @@ Kontrol CPU butuh akses tulis ke cpufreq (jalankan TUI sebagai root).
 
 ### Dashboard web
 
-Dashboard read-only (Streamlit) menampilkan ringkasan perangkat, klien, route/interface, throughput, LTE,
+Dashboard web (Streamlit) punya dua halaman. **Monitor** menampilkan ringkasan perangkat, klien, route/interface, throughput, LTE,
 GPS/peta, sumber daya, profil CPU, status service, ringkasan nftables, dan webcam; refresh tiap 5 detik.
 Jalankan dari Menu > Monitoring & layanan > Web dashboard, atau sebagai service.
 
@@ -200,6 +200,23 @@ sertifikat), lalu restart `pocotui-dashboard`. Bind non-localhost ditolak tanpa 
 Login memakai token sesi acak di URL (`?auth=`), berlaku 30 hari, disimpan di server sebagai hash, dan
 dicabut lewat **Keluar** atau **Keluar dari semua perangkat**. Setelah 5 password salah, login dikunci 5 menit.
 Jangan membagikan URL yang berisi token. Dashboard memuat koordinat GPS; jangan membukanya ke internet publik.
+
+**Pengaturan dari web.** Halaman **⚙️ Pengaturan** bisa mengubah hampir semua pengaturan yang ada di menu TUI:
+
+| Tab | Isi |
+|---|---|
+| (atas) | Status hotspot, tombol Nyalakan / Matikan / Restart, "Terapkan sekarang" bila perubahan butuh restart |
+| WiFi | SSID, kata sandi (atau WiFi terbuka), band, channel, maks. klien, kode negara, sembunyikan SSID, mode AP, captive portal |
+| Jaringan | DNS klien, interface upstream, subnet, NAT |
+| Klien | Putuskan / blokir klien yang terhubung, buka blokir |
+| Sistem & daya | Profil CPU, eco otomatis, shutdown baterai, AP idle, hotspot otomatis, kecerahan/timeout/tema layar HP |
+| Webcam | Username dan password viewer |
+
+Perubahan dikirim ke POCO-TUI lewat kanal kontrol lokal (`/run/pocotui/control.sock`, hanya root), lalu
+TUI memvalidasinya dengan aturan yang sama seperti menu dan menerapkannya; kesalahan ditampilkan per kolom.
+Karena itu **TUI harus sedang berjalan** (mis. `--autostart`). Halaman ini hanya aktif bila
+`DASHBOARD_PASSWORD` diatur, agar hotspot tidak bisa diubah tanpa login. Kata sandi WiFi dan webcam tidak
+pernah ditampilkan, hanya bisa diganti. Setiap perubahan dari web tercatat di Log TUI.
 
 ### Mode kiosk (dashboard layar penuh)
 

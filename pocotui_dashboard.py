@@ -49,6 +49,10 @@ def main():
         "--server.port", str(port_number),
         "--server.headless", "true",
         "--browser.gatherUsageStats", "false",
+        # Tema gelap (latar CSS dashboard gelap; tema terang membuat label tak terbaca) dan
+        # tanpa menu developer Streamlit (Deploy, dsb.).
+        "--theme.base", "dark",
+        "--client.toolbarMode", "minimal",
     ]
     if cert_file:
         arguments.extend(["--server.sslCertFile", cert_file, "--server.sslKeyFile", key_file])

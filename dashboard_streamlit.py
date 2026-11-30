@@ -6,6 +6,7 @@ import json
 import math
 import os
 import secrets
+import socket
 import ssl
 import threading
 import time
@@ -418,6 +419,241 @@ def live_dashboard():
     render_dashboard()
 
 
+# ------------------------------------------------------------------------- pengaturan
+# Perubahan dikirim ke TUI lewat unix socket root-only; TUI memvalidasi dan menerapkannya.
+CONTROL_SOCKET = os.path.join(os.environ.get("POCOTUI_RUN") or "/run/pocotui", "control.sock")
+STATE_LABEL = {"on": "AKTIF", "off": "MATI", "starting": "MENYALA…", "stopping": "MEMATIKAN…",
+               "error": "ERROR"}
+CPU_LABEL = {"eco": "Eco (hemat baterai)", "balanced": "Balanced", "performance": "Performance"}
+FIELD_LABEL = {
+    "ssid": "SSID", "psk": "Kata sandi", "band": "Band", "channel": "Channel",
+    "max_clients": "Maks. klien", "country": "Kode negara", "subnet": "Subnet", "dns": "DNS",
+    "upstream": "Upstream", "camera_user": "Username webcam", "camera_password": "Password webcam",
+}
+
+
+def control(request):
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(15)
+            sock.connect(CONTROL_SOCKET)
+            sock.sendall((json.dumps(request) + "\n").encode("utf-8"))
+            data = b""
+            while not data.endswith(b"\n"):
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+        return json.loads(data.decode("utf-8"))
+    except FileNotFoundError:
+        return {"ok": False, "offline": True,
+                "error": "POCO-TUI tidak berjalan (kanal kontrol %s tidak ada)" % CONTROL_SOCKET}
+    except (OSError, ValueError) as error:
+        return {"ok": False, "offline": True, "error": "tidak bisa menghubungi POCO-TUI: %s" % error}
+
+
+def flash(kind, message):
+    st.session_state["settings_flash"] = (kind, message)
+
+
+def show_result(result, success):
+    if result.get("ok"):
+        flash("success", success)
+        if result.get("restart_needed"):
+            st.session_state["restart_needed"] = True
+    elif result.get("errors"):
+        flash("error", "Tidak disimpan: " + "; ".join(
+            "%s: %s" % (FIELD_LABEL.get(k, k), v) for k, v in result["errors"].items()))
+    else:
+        flash("error", result.get("error") or "Gagal")
+
+
+def submit(cfg, values, success="Pengaturan disimpan."):
+    changed = {k: v for k, v in values.items() if cfg.get(k) != v}
+    if not changed:
+        flash("info", "Tidak ada perubahan.")
+    else:
+        show_result(control({"cmd": "set", "values": changed}), success)
+    st.rerun()
+
+
+def action(request, success):
+    result = control(request)
+    show_result(result, success)
+    if result.get("ok") and request.get("cmd") == "hotspot":
+        st.session_state.pop("restart_needed", None)
+        time.sleep(1.5)                       # beri waktu hostapd/dnsmasq berpindah status
+    st.rerun()
+
+
+def render_settings():
+    st.title("⚙️ Pengaturan POCO-TUI")
+    if not os.environ.get("DASHBOARD_PASSWORD"):
+        st.warning("Mengubah pengaturan dari web butuh `DASHBOARD_PASSWORD` di `.env`, agar perangkat lain "
+                   "(atau pengguna lokal) tidak bisa mengubah hotspot tanpa login. Atur password lalu "
+                   "mulai ulang `pocotui-dashboard`.")
+        return
+    status = control({"cmd": "status"})
+    if not status.get("ok"):
+        st.error(status.get("error", "Gagal membaca status"))
+        st.info("Pengaturan dari web diterapkan oleh POCO-TUI. Jalankan TUI (`sudo pocotui-tty` atau "
+                "`--autostart`), lalu muat ulang halaman ini.")
+        return
+
+    if st.button("↻ Muat ulang status"):
+        st.rerun()
+    flashed = st.session_state.pop("settings_flash", None)
+    if flashed:
+        getattr(st, flashed[0])(flashed[1])
+
+    cfg, opt, hs = status["config"], status["options"], status["hotspot"]
+    if status.get("demo"):
+        st.caption("TUI berjalan dalam mode demo: tidak ada perubahan pada sistem.")
+
+    # -- hotspot -------------------------------------------------------------------
+    st.subheader("Hotspot")
+    cols = st.columns([2, 1, 1, 1])
+    cols[0].metric("Status", STATE_LABEL.get(hs["state"], hs["state"]),
+                   hs.get("error") or (hs.get("upstream") and "upstream %s" % hs["upstream"]) or None)
+    busy = bool(status.get("busy")) or hs["state"] in ("starting", "stopping")
+    if cols[1].button("Nyalakan", disabled=busy or hs["state"] == "on", use_container_width=True):
+        action({"cmd": "hotspot", "action": "start"}, "Hotspot dinyalakan.")
+    if cols[2].button("Matikan", disabled=busy or hs["state"] == "off", use_container_width=True):
+        action({"cmd": "hotspot", "action": "stop"}, "Hotspot dimatikan.")
+    if cols[3].button("Restart", disabled=busy or hs["state"] != "on", use_container_width=True):
+        action({"cmd": "hotspot", "action": "restart"}, "Hotspot dimulai ulang.")
+    if status.get("busy"):
+        st.info("POCO-TUI sedang: %s" % status["busy"])
+    if st.session_state.get("restart_needed") and hs["state"] == "on":
+        st.warning("Sebagian perubahan baru berlaku setelah hotspot dimulai ulang.")
+        if st.button("Terapkan sekarang (restart hotspot)", type="primary", disabled=busy):
+            action({"cmd": "hotspot", "action": "restart"}, "Hotspot dimulai ulang dengan pengaturan baru.")
+
+    tabs = st.tabs(["WiFi", "Jaringan", "Klien", "Sistem & daya", "Webcam"])
+
+    # -- WiFi ----------------------------------------------------------------------
+    with tabs[0]:
+        with st.form("wifi"):
+            ssid = st.text_input("SSID (nama WiFi)", cfg["ssid"], max_chars=32)
+            open_wifi = st.checkbox("WiFi terbuka (tanpa kata sandi)", value=not cfg["psk_set"])
+            psk = st.text_input("Kata sandi baru", type="password", max_chars=63,
+                                help="8-63 karakter. Kosongkan untuk tidak mengubah.")
+            c1, c2 = st.columns(2)
+            bands = ["2.4", "5"]
+            band = c1.selectbox("Band", bands, index=bands.index(cfg["band"]),
+                                format_func=lambda b: "%s GHz" % b)
+            channels = opt["channels"][band]
+            channel = c2.selectbox("Channel", channels,
+                                   index=channels.index(cfg["channel"]) if cfg["channel"] in channels else 0,
+                                   help="Daftar channel mengikuti band yang tersimpan; simpan band dulu bila diganti.")
+            c3, c4 = st.columns(2)
+            max_clients = c3.selectbox("Maks. klien", opt["max_clients"],
+                                       index=opt["max_clients"].index(cfg["max_clients"])
+                                       if cfg["max_clients"] in opt["max_clients"] else 0)
+            country = c4.text_input("Kode negara", cfg["country"], max_chars=2)
+            hidden = st.checkbox("Sembunyikan SSID", cfg["hidden"])
+            virtual_ap = st.checkbox("AP di interface virtual (ap0); matikan untuk AP langsung di wlan0",
+                                     cfg["virtual_ap"])
+            captive = st.checkbox("Captive portal (klien login dulu)", cfg["captive_portal"])
+            if st.form_submit_button("Simpan WiFi", type="primary"):
+                values = {"ssid": ssid.strip(), "band": band, "channel": channel,
+                          "max_clients": max_clients, "country": country.strip().upper(),
+                          "hidden": hidden, "virtual_ap": virtual_ap, "captive_portal": captive}
+                if band != cfg["band"] and channel not in opt["channels"][band]:
+                    values.pop("channel")
+                if open_wifi and cfg["psk_set"]:
+                    values["psk"] = ""
+                elif psk:
+                    values["psk"] = psk
+                elif not open_wifi and not cfg["psk_set"]:
+                    flash("error", "Isi kata sandi baru untuk menonaktifkan WiFi terbuka.")
+                    st.rerun()
+                submit(cfg, values)
+
+    # -- Jaringan ------------------------------------------------------------------
+    with tabs[1]:
+        with st.form("network"):
+            dns_names = [d["name"] for d in opt["dns"]]
+            current_dns = next((d["name"] for d in opt["dns"] if d["servers"] == cfg["dns"]), dns_names[0])
+            dns = st.selectbox("DNS untuk klien", dns_names, index=dns_names.index(current_dns))
+            upstreams = opt["upstream"] if cfg["upstream"] in opt["upstream"] else opt["upstream"] + [cfg["upstream"]]
+            upstream = st.selectbox("Interface upstream", upstreams, index=upstreams.index(cfg["upstream"]),
+                                    help="auto: WiFi yang sehat, lalu LTE, lalu rute lain.")
+            subnet = st.selectbox("Subnet hotspot", opt["subnets"],
+                                  index=opt["subnets"].index(cfg["subnet"]) if cfg["subnet"] in opt["subnets"] else 0)
+            nat = st.checkbox("Bagikan internet ke klien (NAT)", cfg["nat"])
+            if st.form_submit_button("Simpan jaringan", type="primary"):
+                servers = next(d["servers"] for d in opt["dns"] if d["name"] == dns)
+                submit(cfg, {"dns": servers, "upstream": upstream, "subnet": subnet, "nat": nat})
+
+    # -- Klien ---------------------------------------------------------------------
+    with tabs[2]:
+        clients = status["clients"]
+        if not clients:
+            st.info("Belum ada klien terhubung.")
+        for client in clients:
+            c1, c2, c3 = st.columns([4, 1, 1])
+            c1.markdown("**%s** · %s · `%s`%s" % (
+                client.get("name") or "(tanpa nama)", client.get("ip") or "—", client["mac"],
+                " · %s dBm" % client["sig"] if client.get("sig") is not None else ""))
+            if c2.button("Putuskan", key="kick-" + client["mac"], use_container_width=True):
+                action({"cmd": "client", "mac": client["mac"], "action": "kick"}, "Klien diputuskan.")
+            if c3.button("Blokir", key="block-" + client["mac"], use_container_width=True):
+                action({"cmd": "client", "mac": client["mac"], "action": "block"}, "Klien diblokir.")
+        st.markdown("**Daftar blokir**")
+        if not status["blocked"]:
+            st.caption("Kosong.")
+        for mac in status["blocked"]:
+            c1, c2 = st.columns([5, 1])
+            c1.code(mac)
+            if c2.button("Buka blokir", key="unblock-" + mac, use_container_width=True):
+                action({"cmd": "client", "mac": mac, "action": "unblock"}, "Blokir dibuka.")
+
+    # -- Sistem & daya -------------------------------------------------------------
+    with tabs[3]:
+        with st.form("system"):
+            cpu = st.selectbox("Profil CPU", opt["cpu_profile"], index=opt["cpu_profile"].index(cfg["cpu_profile"]),
+                               format_func=lambda v: CPU_LABEL.get(v, v))
+            auto_eco = st.checkbox("Eco otomatis saat baterai ≤20%", cfg["auto_eco_battery"])
+            low_batt = st.checkbox("Shutdown aman saat baterai ≤15%", cfg["low_battery_shutdown"])
+            idle = st.checkbox("Matikan AP setelah 30 menit tanpa klien", bool(cfg["idle_hotspot_timeout"]))
+            autostart = st.checkbox("Nyalakan hotspot otomatis saat TUI start", cfg["autostart"])
+            st.markdown("**Layar HP (TUI)**")
+            c1, c2, c3 = st.columns(3)
+            brightness = c1.selectbox("Kecerahan", opt["brightness"],
+                                      index=opt["brightness"].index(cfg["brightness"])
+                                      if cfg["brightness"] in opt["brightness"] else 0,
+                                      format_func=lambda v: "%d%%" % v)
+            timeout = c2.selectbox("Layar mati otomatis", opt["screen_timeout"],
+                                   index=opt["screen_timeout"].index(cfg["screen_timeout"])
+                                   if cfg["screen_timeout"] in opt["screen_timeout"] else 0,
+                                   format_func=lambda v: "Tidak pernah" if not v else "%d detik" % v)
+            theme = c3.selectbox("Tema", opt["themes"],
+                                 index=opt["themes"].index(cfg["theme"]) if cfg["theme"] in opt["themes"] else 0)
+            if st.form_submit_button("Simpan sistem", type="primary"):
+                submit(cfg, {"cpu_profile": cpu, "auto_eco_battery": auto_eco, "low_battery_shutdown": low_batt,
+                             "idle_hotspot_timeout": 1800 if idle else 0, "autostart": autostart,
+                             "brightness": brightness, "screen_timeout": timeout, "theme": theme})
+
+    # -- Webcam --------------------------------------------------------------------
+    with tabs[4]:
+        with st.form("camera"):
+            user = st.text_input("Username viewer", cfg["camera_user"],
+                                 help="Kosong = pakai CAMERA_USER di .env (default 'camera').")
+            password = st.text_input("Password viewer baru", type="password",
+                                     help="Min. 8 karakter. Kosongkan untuk tidak mengubah.")
+            reset = st.checkbox("Hapus password dari web/TUI (kembali ke .env)", False,
+                                disabled=not cfg["camera_password_set"])
+            st.caption("Password saat ini: %s" % ("diatur dari TUI/web" if cfg["camera_password_set"] else "dari .env"))
+            if st.form_submit_button("Simpan webcam", type="primary"):
+                values = {"camera_user": user.strip()}
+                if reset:
+                    values["camera_password"] = ""
+                elif password:
+                    values["camera_password"] = password
+                submit(cfg, values, "Kredensial webcam disimpan. Mulai ulang camera stream agar berlaku.")
+
+
 
 SESSION_SECONDS = 30 * 24 * 3600
 # `or`: nilai kosong di .env (DASHBOARD_SESSION_FILE=) juga berarti pakai default.
@@ -584,4 +820,8 @@ def logout_button():
 
 if authenticated():
     logout_button()
-    live_dashboard()
+    page = st.radio("Halaman", ["📊 Monitor", "⚙️ Pengaturan"], horizontal=True, label_visibility="collapsed")
+    if page.endswith("Pengaturan"):
+        render_settings()
+    else:
+        live_dashboard()

@@ -2786,7 +2786,7 @@ def choose_cpu_profile(app):
                      lambda profile: app.request_cpu_profile(profile, persist=True)))
 
 
-def client_action(app, mac, what):
+def client_action(app, mac, what, from_menu=True):
 
     def fn():
         if app.demo:
@@ -2813,7 +2813,8 @@ def client_action(app, mac, what):
         if what == "unblock" and mac in lst:
             lst.remove(mac)
     app.job(labels[what], fn, then=lambda r: app.toast("Selesai: %s" % labels[what].lower(), "good"))
-    app.pop_to_root_menu()
+    if from_menu:
+        app.pop_to_root_menu()
 
 
 def show_password(app):
@@ -4333,11 +4334,275 @@ def system_menu(app):
 # ----------------------------------------------------------------------------
 # Aplikasi
 # ----------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
+# Kanal kontrol lokal: dashboard web mengubah pengaturan lewat TUI
+# ----------------------------------------------------------------------------
+# Hotspot dikelola proses TUI; dashboard tidak boleh menulis config.json sendiri (TUI akan
+# menimpanya). Dashboard mengirim perintah JSON lewat unix socket root-only, TUI memvalidasi
+# dengan aturan yang sama seperti menu lalu menerapkannya di thread utama.
+CHANNELS = {"2.4": list(range(1, 14)), "5": [36, 40, 44, 48, 149, 153, 157, 161]}
+CONTROL_MAX_REQUEST = 65536
+
+
+def control_socket_path():
+    return os.path.join(RUN, "control.sock")
+
+
+def _choice(options):
+    def check(value):
+        return (value, None) if value in options else (None, "pilihan tidak valid")
+    return check
+
+
+def _boolean(value):
+    return (value, None) if isinstance(value, bool) else (None, "harus true/false")
+
+
+def _text(validator, transform=None):
+    def check(value):
+        if not isinstance(value, str):
+            return None, "harus teks"
+        value = transform(value) if transform else value
+        error = validator(value)
+        return (None, error) if error else (value, None)
+    return check
+
+
+def _upstream(value):
+    if value == "auto" or (isinstance(value, str) and value in list_ifaces()):
+        return value, None
+    return None, "interface tidak ditemukan"
+
+
+def _dns(value):
+    for _name, servers in DNS_PRESETS:
+        if list(value or []) == servers:
+            return list(servers), None
+    return None, "preset DNS tidak dikenal"
+
+
+# kunci: (validator, butuh restart hotspot, fungsi terapkan opsional)
+CONTROL_SETTINGS = {
+    "ssid": (_text(lambda t: val_ssid(t)), True, None),
+    "psk": (_text(lambda t: val_psk(t)), True, None),
+    "band": (_choice(["2.4", "5"]), True, None),
+    "channel": (_choice(CHANNELS["2.4"] + CHANNELS["5"]), True, None),
+    "hidden": (_boolean, True, None),
+    "max_clients": (_choice([1, 2, 4, 8, 16, 32]), True, None),
+    "country": (_text(lambda t: val_cc(t), lambda t: t.upper()), True, None),
+    "virtual_ap": (_boolean, True, None),
+    "captive_portal": (_boolean, True, None),
+    "dns": (_dns, True, None),
+    "subnet": (_choice(SUBNETS), True, None),
+    "nat": (_boolean, True, None),
+    "upstream": (_upstream, True, None),
+    "autostart": (_boolean, False, None),
+    "idle_hotspot_timeout": (_choice([0, 1800]), False, None),
+    "low_battery_shutdown": (_boolean, False, None),
+    "auto_eco_battery": (_boolean, False, None),
+    "cpu_profile": (_choice(["eco", "balanced", "performance"]), False,
+                    lambda app, v: app.request_cpu_profile(v, persist=True)),
+    "brightness": (_choice([5, 10, 20, 40, 60, 80, 100]), False,
+                   lambda app, v: app.display.set_pct(v)),
+    "screen_timeout": (_choice([0, 15, 30, 60, 120, 300]), False, None),
+    "theme": (_choice(None), False, lambda app, v: app.init_colors()),   # diisi setelah THEMES
+    "camera_user": (_text(lambda t: val_camera_user(t)), False, None),
+    "camera_password": (_text(lambda t: val_camera_password(t)), False, None),
+}
+SECRET_SETTINGS = ("psk", "camera_password")
+
+
+def control_status(app):
+    cfg = app.cfg
+    config = {k: cfg[k] for k in CONTROL_SETTINGS if k not in SECRET_SETTINGS}
+    config["psk_set"] = bool(cfg["psk"])
+    config["camera_password_set"] = bool(cfg["camera_password"])
+    clients = (app.stats.d or {}).get("clients") or []
+    return {
+        "ok": True, "version": VERSION, "demo": app.demo,
+        "hotspot": {"state": app.hs.state, "error": app.hs.error, "ap": app.hs.ap,
+                    "upstream": app.hs.active_upstream},
+        "busy": app.busy,
+        "config": config,
+        "blocked": list(cfg["blocked"]),
+        "clients": [{k: c.get(k) for k in ("mac", "ip", "name", "sig", "t")}
+                    for c in clients if isinstance(c, dict)],
+        "options": {
+            "channels": CHANNELS, "max_clients": [1, 2, 4, 8, 16, 32], "subnets": SUBNETS,
+            "dns": [{"name": n, "servers": v} for n, v in DNS_PRESETS],
+            "upstream": ["auto"] + [n for n in list_ifaces() if n != app.hs.ap],
+            "themes": list(THEMES), "brightness": [5, 10, 20, 40, 60, 80, 100],
+            "screen_timeout": [0, 15, 30, 60, 120, 300], "idle_hotspot_timeout": [0, 1800],
+            "cpu_profile": ["eco", "balanced", "performance"],
+        },
+    }
+
+
+def control_set(app, values):
+    if not isinstance(values, dict) or not values:
+        return {"ok": False, "error": "tidak ada pengaturan"}
+    clean, errors = {}, {}
+    for key, value in values.items():
+        if key not in CONTROL_SETTINGS:
+            errors[key] = "tidak dikenal"
+            continue
+        value, error = CONTROL_SETTINGS[key][0](value)
+        if error:
+            errors[key] = error
+        else:
+            clean[key] = value
+    band = clean.get("band", app.cfg["band"])
+    if "channel" in clean or "band" in clean:
+        channel = clean.get("channel", app.cfg["channel"])
+        if channel not in CHANNELS[band]:
+            if "channel" in clean:
+                errors["channel"] = "channel %s tidak ada di band %s GHz" % (channel, band)
+            else:
+                clean["channel"] = CHANNELS[band][0] if band == "5" else 6
+    if errors:
+        return {"ok": False, "errors": errors}
+    restart = False
+    for key, value in clean.items():
+        if app.cfg[key] == value:
+            continue
+        app.cfg[key] = value
+        _validator, needs_restart, apply = CONTROL_SETTINGS[key]
+        restart = restart or needs_restart
+        if apply:
+            apply(app, value)
+    app.cfg.save()
+    if clean:
+        app.log("dashboard web mengubah: %s" % ", ".join(
+            k if k not in SECRET_SETTINGS else k + " (rahasia)" for k in sorted(clean)))
+    return {"ok": True, "restart_needed": restart and app.hs.state == "on"}
+
+
+def control_hotspot(app, action):
+    if app.busy:
+        return {"ok": False, "error": "sedang sibuk: %s" % app.busy}
+    if action == "start" and app.hs.state in ("off", "error"):
+        start_hotspot(app)
+    elif action == "stop" and app.hs.state in ("on", "error"):
+        stop_hotspot(app)
+    elif action == "restart" and app.hs.state == "on":
+        restart_hotspot(app)
+    else:
+        return {"ok": False, "error": "aksi %s tidak bisa dilakukan saat hotspot %s" % (action, app.hs.state)}
+    return {"ok": True}
+
+
+def control_client(app, mac, action):
+    if not isinstance(mac, str) or not MAC_RE.match(mac):
+        return {"ok": False, "error": "MAC tidak valid"}
+    if action not in ("kick", "block", "unblock"):
+        return {"ok": False, "error": "aksi tidak dikenal"}
+    if app.busy:
+        return {"ok": False, "error": "sedang sibuk: %s" % app.busy}
+    client_action(app, mac.lower(), action, from_menu=False)
+    return {"ok": True}
+
+
+def control_dispatch(app, request):
+    cmd = request.get("cmd")
+    if cmd == "status":
+        return control_status(app)
+    if cmd == "set":
+        return control_set(app, request.get("values"))
+    if cmd == "hotspot":
+        return control_hotspot(app, request.get("action"))
+    if cmd == "client":
+        return control_client(app, request.get("mac"), request.get("action"))
+    return {"ok": False, "error": "perintah tidak dikenal"}
+
+
+class ControlServer(threading.Thread):
+    """Unix socket root-only; tiap permintaan dijalankan di thread utama TUI lewat antrean."""
+
+    def __init__(self, app):
+        super().__init__(daemon=True, name="control")
+        self.app = app
+        self.path = control_socket_path()
+        self.sock = None
+
+    def run(self):
+        try:
+            try:
+                os.unlink(self.path)
+            except FileNotFoundError:
+                pass
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            old = os.umask(0o177)                   # socket 0600: hanya pemilik (root)
+            try:
+                sock.bind(self.path)
+            finally:
+                os.umask(old)
+            sock.listen(4)
+            self.sock = sock
+        except OSError as error:
+            self.app.log("ERR kanal kontrol dashboard: %s" % error)
+            return
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.handle, args=(conn,), daemon=True).start()
+
+    def handle(self, conn):
+        with conn:
+            conn.settimeout(5)
+            try:
+                data = b""
+                while not data.endswith(b"\n") and len(data) < CONTROL_MAX_REQUEST:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk
+                request = json.loads(data.decode("utf-8"))
+                if not isinstance(request, dict):
+                    raise ValueError("permintaan harus object JSON")
+            except (OSError, ValueError) as error:
+                self.reply(conn, {"ok": False, "error": "permintaan tidak valid: %s" % error})
+                return
+            done, box = threading.Event(), {}
+
+            def run_on_main():
+                try:
+                    box["reply"] = control_dispatch(self.app, request)
+                except Exception as error:  # noqa
+                    box["reply"] = {"ok": False, "error": str(error)}
+                done.set()
+
+            self.app.q.put(run_on_main)
+            if not done.wait(10):
+                box["reply"] = {"ok": False, "error": "TUI tidak merespons"}
+            self.reply(conn, box["reply"])
+
+    @staticmethod
+    def reply(conn, payload):
+        try:
+            conn.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+        except OSError:
+            pass
+
+    def close(self):
+        if self.sock:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
+
+
 THEMES = {  # nama: (idx 256-warna, warna 8-warna)
     "cyan": (45, curses.COLOR_CYAN), "green": (41, curses.COLOR_GREEN),
     "amber": (214, curses.COLOR_YELLOW), "magenta": (171, curses.COLOR_MAGENTA),
     "blue": (39, curses.COLOR_BLUE),
 }
+CONTROL_SETTINGS["theme"] = (_choice(list(THEMES)), False, lambda app, v: app.init_colors())
 
 SYM_U = dict(tl="┌", tr="┐", bl="└", br="┘", h="─", v="│", full="█", empty="░",
              spark=" ▁▂▃▄▅▆▇█", on="●", off="○", wait="◌", bad="✖", up="▲", dn="▼",
@@ -4848,6 +5113,8 @@ class App:
         self.upstream_monitor.start()
         if self.gps_recorder:
             self.gps_recorder.start()
+        self.control = ControlServer(self)
+        self.control.start()
         self.log("%s v%s mulai%s" % ("POCO-TUI", VERSION, " (mode demo)" if self.demo else ""))
         if self.demo:
             self.log("Mode demo: tidak ada perubahan pada sistem")
@@ -4904,6 +5171,8 @@ class App:
         scr.refresh()
 
     def shutdown(self):
+        if getattr(self, "control", None):
+            self.control.close()
         self.upstream_monitor.stop_event.set()
         if self.upstream_monitor.is_alive():
             self.upstream_monitor.join(1.0)
