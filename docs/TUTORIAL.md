@@ -112,6 +112,17 @@ Satu radio WiFi dipakai bersama: saat tersambung ke WiFi lain, hotspot mengikuti
   Menu > Klien.
 - **Hemat baterai**: AP mati otomatis setelah 30 menit tanpa klien (Menu > Sistem untuk mengubah).
 
+### Membaca SMS
+
+Pesan dari operator (sisa kuota, kode OTP, dsb.) bisa dibaca langsung di HP:
+
+1. Menu > **Inbox SMS**. Angka "N baru" di samping menu menunjukkan pesan yang belum dibuka.
+2. Pesan terbaru ada di atas; tanda `*` berarti belum dibaca. Tekan POWER untuk membuka.
+3. Di tampilan pesan, VOL+/VOL− menggulir; POWER lalu **YA, lanjutkan** menghapus pesan dari modem;
+   tahan POWER untuk kembali.
+
+Inbox dibaca dari ModemManager (`mmcli`), jadi modem harus terdeteksi (`mmcli -L`).
+
 ## 6. Dashboard web dari laptop/HP lain
 
 Jika di wizard Anda menjawab `y` untuk akses dari perangkat lain:

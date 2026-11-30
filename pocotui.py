@@ -40,6 +40,7 @@ import stat
 import struct
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 import urllib.parse
@@ -3357,6 +3358,164 @@ def suricata_menu(app):
         return items
     return MenuScreen("Suricata", build)
 
+# ----------------------------------------------------------------------------
+# Inbox SMS (ModemManager)
+# ----------------------------------------------------------------------------
+SMS_KEY_RE = re.compile(r"^\s*([a-z0-9][\w.\-\[\]]*)\s*:\s?(.*)$")
+
+
+def parse_mmcli_kv(output):
+    """Parse `mmcli -K`. Baris tanpa `kunci :` adalah lanjutan nilai sebelumnya (teks SMS multi-baris)."""
+    data, last = {}, None
+    for line in (output or "").splitlines():
+        match = SMS_KEY_RE.match(line)
+        if match and "." in match.group(1):
+            last = match.group(1)
+            value = match.group(2).strip()
+            data[last] = "" if value == "--" else value
+        elif last:
+            data[last] += "\n" + line.strip()
+    return data
+
+
+def sms_list_paths():
+    rc, out = sh(["mmcli", "-m", "any", "--messaging-list-sms", "-K"], timeout=8)
+    if rc:
+        raise RuntimeError(out[-160:] or "ModemManager tidak menjawab")
+    return [value for key, value in parse_mmcli_kv(out).items()
+            if key.startswith("modem.messaging.sms.value") and value.startswith("/")]
+
+
+def sms_read(path):
+    rc, out = sh(["mmcli", "-s", path, "-K"], timeout=6)
+    if rc:
+        return None
+    kv = parse_mmcli_kv(out)
+    return {
+        "path": path,
+        "id": path.rsplit("/", 1)[-1],
+        "number": kv.get("sms.content.number") or "(tanpa nomor)",
+        "text": kv.get("sms.content.text") or "",
+        "timestamp": kv.get("sms.properties.timestamp") or "",
+        "state": kv.get("sms.properties.state") or "",
+        "type": kv.get("sms.properties.pdu-type") or "",
+    }
+
+
+DEMO_SMS = [
+    {"path": "/demo/SMS/2", "id": "2", "number": "TELKOMSEL", "state": "received", "type": "deliver",
+     "timestamp": "2026-11-30T09:12:00+07:00", "text": "Sisa kuota internet Anda 1,2 GB berlaku s.d. 05/12."},
+    {"path": "/demo/SMS/1", "id": "1", "number": "+6281234567890", "state": "received", "type": "deliver",
+     "timestamp": "2026-11-29T20:45:10+07:00", "text": "Hotspot sudah nyala? Aku mau sambung laptop."},
+]
+
+
+def fetch_sms_inbox(app):
+    """Dipanggil di thread latar (request_cached_data): mmcli bisa lambat."""
+    if app.demo:
+        return 0, [m for m in DEMO_SMS if m["id"] not in getattr(app, "_sms_demo_deleted", set())]
+    messages = [m for m in (sms_read(path) for path in sms_list_paths()) if m]
+    # Inbox: hanya pesan masuk; urut terbaru dulu (timestamp ISO 8601 bisa diurutkan sebagai teks).
+    messages = [m for m in messages if m["type"] != "submit" and m["state"] != "sent"]
+    messages.sort(key=lambda m: (m["timestamp"], int(m["id"]) if m["id"].isdigit() else 0), reverse=True)
+    return 0, messages
+
+
+def sms_key(message):
+    return "%s|%s|%s" % (message["number"], message["timestamp"], message["text"][:40])
+
+
+def sms_seen_path(app):
+    # Di samping config.json (bukan /run): status "sudah dibaca" bertahan setelah reboot.
+    return os.path.join(os.path.dirname(app.cfg.path), "sms_seen.json")
+
+
+def sms_seen(app):
+    if not hasattr(app, "_sms_seen"):
+        try:
+            with open(sms_seen_path(app)) as f:
+                app._sms_seen = set(json.load(f))
+        except (OSError, ValueError, TypeError):
+            app._sms_seen = set()
+    return app._sms_seen
+
+
+def sms_mark_seen(app, message):
+    seen = sms_seen(app)
+    if sms_key(message) in seen:
+        return
+    seen.add(sms_key(message))
+    try:
+        os.makedirs(os.path.dirname(sms_seen_path(app)), exist_ok=True)
+        write_private(sms_seen_path(app), json.dumps(sorted(seen)[-500:]))
+    except OSError:
+        pass
+
+
+def sms_unread_count(app):
+    cache = request_cached_data(app, "_sms_cache", lambda: fetch_sms_inbox(app), max_age=60)
+    if not cache or cache[1] != 0:
+        return None
+    seen = sms_seen(app)
+    return sum(1 for m in cache[2] if sms_key(m) not in seen)
+
+
+def sms_time(timestamp):
+    # "2026-11-30T09:12:00+07:00" -> "30/11 09:12"
+    match = re.match(r"\d{4}-(\d{2})-(\d{2})T(\d{2}:\d{2})", timestamp or "")
+    return "%s/%s %s" % (match.group(2), match.group(1), match.group(3)) if match else (timestamp or "")[:16]
+
+
+def sms_view(app, message):
+    sms_mark_seen(app, message)
+    width = max(20, app.size()[1] - 4)
+    lines = ["Dari  : %s" % message["number"], "Waktu : %s" % sms_time(message["timestamp"]), ""]
+    for paragraph in (message["text"] or "(pesan kosong)").splitlines() or [""]:
+        lines += textwrap.wrap(paragraph, width) or [""]
+
+    def delete(a):
+        def fn():
+            if a.demo:
+                a._sms_demo_deleted = getattr(a, "_sms_demo_deleted", set()) | {message["id"]}
+                return
+            rc, out = sh(["mmcli", "-m", "any", "--messaging-delete-sms=%s" % message["path"]], timeout=8)
+            if rc:
+                raise RuntimeError(out[-120:] or "gagal menghapus SMS")
+
+        def done(_):
+            a._sms_cache = None          # muat ulang daftar
+            a.toast("SMS dihapus", "good")
+
+        a.pop()                          # tutup tampilan pesan
+        a.job("Menghapus SMS", fn, then=done)
+
+    app.push(TextView("SMS", lines, ok_label="Hapus",
+                      on_ok=lambda a: confirm(a, "Hapus SMS ini dari modem?", lambda: delete(a))))
+
+
+def sms_menu(app):
+    def build(a):
+        cache = request_cached_data(a, "_sms_cache", lambda: fetch_sms_inbox(a), max_age=15)
+        items = [Item("Muat ulang", lambda a: setattr(a, "_sms_cache", None), value="")]
+        if cache is None:
+            return items + [Item("Membaca SMS dari modem...", lambda a: None, enabled=False)]
+        if cache[1] != 0:
+            return items + [Item("Gagal membaca SMS", lambda a: None, enabled=False),
+                            Item(str(cache[2])[:60], lambda a: None, enabled=False)]
+        messages = cache[2]
+        if not messages:
+            return items + [Item("(inbox kosong)", lambda a: None, enabled=False)]
+        seen = sms_seen(a)
+        for message in messages:
+            new = sms_key(message) not in seen
+            preview = " ".join(message["text"].split())[:28]
+            items.append(Item(("* " if new else "  ") + message["number"][:18],
+                              lambda a, m=message: sms_view(a, m),
+                              value="%s %s" % (sms_time(message["timestamp"]), preview)))
+        return items
+    return MenuScreen("Inbox SMS", build)
+
+
 def lte_menu(app):
     def lte_info(a):
         cache = request_cached_data(a, "_lte_cache", fetch_lte_data)
@@ -3654,10 +3813,16 @@ def services_menu(app):
         Item("Snort", lambda a: a.push(snort_menu(a))),
         Item("Suricata", lambda a: a.push(suricata_menu(a))),
         Item("LTE", lambda a: a.push(lte_menu(a))),
+        Item("Inbox SMS", lambda a: a.push(sms_menu(a))),
         Item("GPS", lambda a: a.push(gps_menu(a))),
         Item("Web dashboard", lambda a: a.push(dashboard_menu(a))),
         Item("Webcam / CCTV", lambda a: a.push(camera_menu(a))),
     ])
+
+
+def sms_value(app):
+    unread = sms_unread_count(app)
+    return "%d baru" % unread if unread else ""
 
 
 def main_menu(app):
@@ -3666,6 +3831,7 @@ def main_menu(app):
         return [
             Item("Hotspot", lambda a: a.push(hotspot_menu(a)), value=lambda a: {"on": "AKTIF", "off": "mati", "error": "ERROR"}.get(a.hs.state, "...")),
             Item("Klien", lambda a: a.push(clients_menu(a)), value=lambda a: "%d terhubung" % n),
+            Item("Inbox SMS", lambda a: a.push(sms_menu(a)), value=sms_value),
             Item("Jaringan", lambda a: a.push(network_menu(a))),
             Item("Pengaturan", lambda a: a.push(settings_menu(a))),
             Item("Monitoring & layanan", lambda a: a.push(services_menu(a))),

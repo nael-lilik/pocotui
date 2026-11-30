@@ -38,6 +38,7 @@ sentuh yang rusak atau tidak terbaca.
 | Daya | Profil CPU Eco/Balanced/Performance, eco otomatis saat baterai ≤20%, shutdown aman saat ≤15% |
 | Dashboard web | Streamlit read-only, login + HTTPS untuk akses jaringan, **mode kiosk** layar penuh di HP |
 | Captive portal | Klien harus login/setuju dulu sebelum mendapat internet |
+| Modem | Inbox SMS di TUI (baca/hapus, penanda pesan baru), status LTE |
 | Monitoring | Snort/Suricata, GPS + peta jejak lokal, penyimpanan GPS ke Redis, webcam MJPEG |
 | Bot Telegram | Status perangkat baca-saja, jawab pertanyaan umum tanpa LLM, LLM opsional |
 | Pemeliharaan | Wizard `setup.sh`, `install.sh --update`, auto-update dari Git tiap jam |
@@ -158,6 +159,7 @@ membangunkan layar. Lewat SSH/keyboard: panah atau `j/k`, Enter, Esc/`q`.
 |---|---|
 | Hotspot | Nyala/mati/restart, tampilkan kredensial, kode QR WiFi, info koneksi |
 | Klien | Kick, blokir, daftar blokir |
+| Inbox SMS | SMS masuk di modem (jumlah pesan baru tampil di menu), baca, hapus |
 | Jaringan | Interface upstream, wizard upstream Wi-Fi, LTE backup, NAT, DNS klien, subnet, tes ping, daftar interface |
 | Pengaturan > Hotspot / WiFi | SSID, sandi, band/channel, negara, maks klien, Mode AP, kunci BSSID, **captive portal** |
 | Pengaturan > Tampilan & daya | Kecerahan, timeout layar, tema, ASCII/Unicode, profil CPU |
