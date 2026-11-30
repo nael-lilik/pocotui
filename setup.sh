@@ -191,5 +191,13 @@ if [ "$ENV_ONLY" = 1 ]; then
   exit 0
 fi
 echo
+if [ -d "$DIR/.git" ]; then
+  case " $* " in
+    *" --auto-update "*|*" --no-auto-update "*) ;;
+    *) if yesno "Aktifkan auto-update dari Git (cek tiap jam, pasang otomatis)?" n; then
+         set -- "$@" --auto-update
+       fi ;;
+  esac
+fi
 echo "[*] Menjalankan install.sh $*"
 exec "$DIR/install.sh" "$@"

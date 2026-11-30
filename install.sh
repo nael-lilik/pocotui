@@ -6,20 +6,24 @@
 #   ./install.sh --update         perbarui program dari source lokal tanpa memperbarui paket
 #   ./install.sh --uninstall      hapus program & kembalikan autostart
 #   ./install.sh --no-packages    lewati pemasangan paket (hanya salin file)
+#   ./install.sh --auto-update    periksa Git tiap jam & perbarui otomatis (update.sh)
+#   ./install.sh --no-auto-update matikan auto-update
 #
 # Variabel: PREFIX=/usr/local (lokasi pasang)
 set -e
 
 PREFIX="${PREFIX:-/usr/local}"
 DIR="$(cd "$(dirname "$0")" && pwd)"
-AUTOSTART=0; UNINSTALL=0; UPDATE=0; PACKAGES=1
+AUTOSTART=0; UNINSTALL=0; UPDATE=0; PACKAGES=1; AUTOUPDATE=""
 for a in "$@"; do
   case "$a" in
     --autostart) AUTOSTART=1 ;;
     --uninstall) UNINSTALL=1 ;;
     --update) UPDATE=1 ;;
     --no-packages) PACKAGES=0 ;;
-    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+    --auto-update) AUTOUPDATE=1 ;;
+    --no-auto-update) AUTOUPDATE=0 ;;
+    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
     *) echo "Opsi tidak dikenal: $a"; exit 1 ;;
   esac
 done
@@ -35,9 +39,22 @@ INITTAB=/etc/inittab
 UNIT=/etc/systemd/system/pocotui.service
 DASHBOARD_UNIT=/etc/systemd/system/pocotui-dashboard.service
 DASHBOARD_INIT=/etc/init.d/pocotui-dashboard
+UPDATE_SERVICE=/etc/systemd/system/pocotui-update.service
+UPDATE_TIMER=/etc/systemd/system/pocotui-update.timer
+UPDATE_CRON_ALPINE=/etc/periodic/hourly/pocotui-update
+UPDATE_CRON_DEBIAN=/etc/cron.hourly/pocotui-update
+
+remove_auto_update() {
+  if [ -f "$UPDATE_TIMER" ]; then
+    systemctl disable --now pocotui-update.timer 2>/dev/null || true
+    rm -f "$UPDATE_TIMER" "$UPDATE_SERVICE"; systemctl daemon-reload 2>/dev/null || true
+  fi
+  rm -f "$UPDATE_CRON_ALPINE" "$UPDATE_CRON_DEBIAN" "$PREFIX/bin/pocotui-update"
+}
 
 if [ "$UNINSTALL" = 1 ]; then
   echo "[*] Menghapus POCO-TUI"
+  remove_auto_update
   rm -f "$PREFIX/bin/pocotui" "$PREFIX/bin/pocotui-tty"
   rm -f "$PREFIX/bin/pocotui.py" "$PREFIX/bin/serve_dashboard.py" \
     "$PREFIX/bin/dashboard_streamlit.py" "$PREFIX/bin/dashboard.html" \
@@ -245,6 +262,48 @@ EOF
   fi
 else
   echo "    dilewati (tambahkan --autostart untuk jalan otomatis di layar)"
+fi
+
+# -------------------------------------------------------------- auto-update
+if [ "$AUTOUPDATE" = 0 ]; then
+  remove_auto_update
+  echo "[*] Auto-update dimatikan"
+elif [ "$AUTOUPDATE" = 1 ]; then
+  echo "[*] Auto-update dari Git (tiap jam)"
+  if [ ! -d "$DIR/.git" ]; then
+    echo "    ! $DIR bukan clone Git; auto-update tidak dipasang" >&2
+  else
+    chmod 755 "$DIR/update.sh"
+    printf '#!/bin/sh\n# Dibuat oleh install.sh --auto-update\nexec "%s/update.sh" "$@"\n' "$DIR" \
+      > "$PREFIX/bin/pocotui-update"
+    chmod 755 "$PREFIX/bin/pocotui-update"
+    if [ -d /run/systemd/system ]; then
+      printf '%s\n' "[Unit]" "Description=POCO-TUI auto-update dari Git" \
+        "After=network-online.target" "Wants=network-online.target" "" \
+        "[Service]" "Type=oneshot" "ExecStart=$PREFIX/bin/pocotui-update" > "$UPDATE_SERVICE"
+      printf '%s\n' "[Unit]" "Description=POCO-TUI auto-update tiap jam" "" \
+        "[Timer]" "OnBootSec=10min" "OnUnitActiveSec=1h" "RandomizedDelaySec=10min" \
+        "Persistent=true" "" "[Install]" "WantedBy=timers.target" > "$UPDATE_TIMER"
+      systemctl daemon-reload
+      systemctl enable --now pocotui-update.timer
+      echo "    systemd: pocotui-update.timer aktif"
+    elif [ -d /etc/periodic/hourly ]; then
+      printf '#!/bin/sh\nexec %s/bin/pocotui-update >/dev/null 2>&1\n' "$PREFIX" > "$UPDATE_CRON_ALPINE"
+      chmod 755 "$UPDATE_CRON_ALPINE"
+      if command -v rc-update >/dev/null 2>&1; then
+        rc-update add crond default >/dev/null 2>&1 || true
+        rc-service crond start >/dev/null 2>&1 || true
+      fi
+      echo "    cron: $UPDATE_CRON_ALPINE (crond diaktifkan)"
+    elif [ -d /etc/cron.hourly ]; then
+      printf '#!/bin/sh\nexec %s/bin/pocotui-update >/dev/null 2>&1\n' "$PREFIX" > "$UPDATE_CRON_DEBIAN"
+      chmod 755 "$UPDATE_CRON_DEBIAN"
+      echo "    cron: $UPDATE_CRON_DEBIAN"
+    else
+      echo "    ! timer/cron tidak ditemukan; jalankan manual: pocotui-update" >&2
+    fi
+    echo "    Log: /var/log/pocotui-update.log   Cek manual: pocotui-update --check"
+  fi
 fi
 
 echo
