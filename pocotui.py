@@ -36,6 +36,7 @@ import signal
 import socket
 import ssl
 import string
+import stat
 import struct
 import subprocess
 import sys
@@ -878,6 +879,30 @@ class Display:
 # ----------------------------------------------------------------------------
 # Hotspot
 # ----------------------------------------------------------------------------
+def ensure_private_dir(path):
+    """Direktori kerja milik kita, bukan symlink, mode 0700 (cegah serangan symlink di /tmp)."""
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
+        raise SystemExit("Direktori %s tidak aman (bukan milik pengguna ini / symlink)" % path)
+    os.chmod(path, 0o700)
+
+
+def private_open(path, mode=0o600):
+    """Buka untuk ditulis tanpa mengikuti symlink, langsung dengan izin akhir."""
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), mode)
+    return os.fdopen(fd, "w")
+
+
+def write_private(path, text, mode=0o600):
+    with private_open(path, mode) as f:
+        f.write(text)
+
+
 def captive_port():
     try:
         return int(os.environ.get("CAPTIVE_PORT", "8088"))
@@ -1260,7 +1285,7 @@ class Hotspot:
                       "rsn_pairwise=CCMP", "wpa_passphrase=%s" % c["psk"]]
         with open("%s/hostapd.deny" % RUN, "w") as f:
             f.write("".join(m + "\n" for m in c["blocked"]))
-        with open("%s/hostapd.conf" % RUN, "w") as f:
+        with private_open("%s/hostapd.conf" % RUN) as f:
             f.write("\n".join(lines) + "\n")
         os.chmod("%s/hostapd.conf" % RUN, 0o600)
 
@@ -2706,11 +2731,20 @@ def toggle_hotspot(app):
         app.toast("Sedang proses...", "warn")
 
 
+def _has_control(t):
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in t)
+
+
 def val_ssid(t):
-    return None if 1 <= len(t) <= 32 else "SSID harus 1-32 karakter"
+    # Batas hostapd dalam byte UTF-8; baris baru akan merusak hostapd.conf.
+    if _has_control(t):
+        return "SSID tidak boleh berisi karakter kontrol"
+    return None if 1 <= len(t.encode("utf-8")) <= 32 else "SSID harus 1-32 byte"
 
 
 def val_psk(t):
+    if _has_control(t) or any(ord(ch) > 126 for ch in t):
+        return "Sandi WPA2 hanya boleh karakter ASCII yang terlihat"
     return None if t == "" or 8 <= len(t) <= 63 else "Sandi WPA2: 8-63 karakter (kosong = terbuka)"
 
 
@@ -2970,15 +3004,14 @@ def connect_wifi(app):
                 if app.demo:
                     time.sleep(0.5)
                 else:
-                    cmd = ["nmcli", "dev", "wifi", "connect", ssid]
-                    if password:
-                        cmd += ["password", password]
+                    # --ask: sandi dibaca dari stdin, tidak muncul di daftar proses (ps).
+                    cmd = ["nmcli"] + (["--ask"] if password else []) + ["dev", "wifi", "connect", ssid]
                     cmd += ["ifname", phy]
                     if hidden:
                         cmd += ["hidden", "yes"]
                     if target_bssid:
                         cmd += ["bssid", target_bssid]
-                    rc, out = sh(cmd, timeout=35)
+                    rc, out = sh(cmd, timeout=35, inp=(password + "\n") if password else None)
                     if rc:
                         raise RuntimeError(out[-120:] or "gagal menyambungkan Wi-Fi")
                     uuid_rc, uuid = sh(["nmcli", "-g", "GENERAL.CON-UUID", "device", "show", phy], timeout=5)
@@ -3458,8 +3491,7 @@ def dashboard_menu(app):
             time.sleep(0.3)
             if process.poll() is not None:
                 raise RuntimeError("dashboard gagal start; periksa %s" % log_path)
-            with open(pid_path, "w", encoding="ascii") as pid_file:
-                pid_file.write(str(process.pid))
+            write_private(pid_path, str(process.pid), mode=0o644)
 
         a.job("Menyalakan web dashboard", launch,
               then=lambda _: a.toast("Dashboard aktif di port %s" % port, "good"))
@@ -4507,7 +4539,9 @@ def main():
                        else os.path.expanduser("~/.config/pocotui/config.json"))
     if args.demo or not os.access("/run", os.W_OK):
         RUN = "/tmp/pocotui-%d" % os.getuid()
-    os.makedirs(RUN, exist_ok=True)
+        ensure_private_dir(RUN)          # /tmp bisa ditulis siapa saja: cek pemilik & symlink
+    else:
+        os.makedirs(RUN, exist_ok=True)  # /run hanya root; dnsmasq (nobody) perlu menulis di sini
 
     for loc in ("", "C.UTF-8", "en_US.UTF-8"):
         try:
@@ -4533,7 +4567,14 @@ def main():
         # POWER ditahan. Hotspot tetap berjalan dan diadopsi lagi oleh TUI.
         os.environ["POCOTUI_ARGV"] = json.dumps([os.path.abspath(sys.argv[0])] + sys.argv[1:])
         script = script_path("kiosk.py")
-        os.execv(sys.executable, [sys.executable, script])
+        try:
+            os.execv(sys.executable, [sys.executable, script])
+        except OSError as error:
+            # Gagal pindah ke kiosk (mis. kiosk.py belum terpasang): kembali ke TUI.
+            print("Mode kiosk gagal (%s): %s; kembali ke TUI." % (script, error), file=sys.stderr)
+            os.environ.pop("POCOTUI_ARGV", None)
+            time.sleep(2)
+            os.execv(sys.executable, [sys.executable] + [os.path.abspath(sys.argv[0])] + sys.argv[1:])
     if app.hs.state == "on" and not app.stop_on_exit:
         print("POCO-TUI selesai. Hotspot masih berjalan (jalankan lagi untuk mengontrol).")
 

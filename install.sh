@@ -45,6 +45,9 @@ UPDATE_SERVICE=/etc/systemd/system/pocotui-update.service
 UPDATE_TIMER=/etc/systemd/system/pocotui-update.timer
 UPDATE_CRON_ALPINE=/etc/periodic/hourly/pocotui-update
 UPDATE_CRON_DEBIAN=/etc/cron.hourly/pocotui-update
+# Salinan source khusus auto-update, milik root (bukan clone pengguna): kode yang dijalankan
+# root tiap jam tidak boleh bisa diubah akun biasa.
+UPDATE_SRC=/opt/pocotui
 
 remove_auto_update() {
   if [ -f "$UPDATE_TIMER" ]; then
@@ -52,6 +55,7 @@ remove_auto_update() {
     rm -f "$UPDATE_TIMER" "$UPDATE_SERVICE"; systemctl daemon-reload 2>/dev/null || true
   fi
   rm -f "$UPDATE_CRON_ALPINE" "$UPDATE_CRON_DEBIAN" "$PREFIX/bin/pocotui-update"
+  rm -rf "$UPDATE_SRC"
 }
 
 if [ "$UNINSTALL" = 1 ]; then
@@ -118,11 +122,11 @@ fi
 if [ "$KIOSK" = 1 ]; then
   echo "[*] Memasang paket mode kiosk (cage + chromium; bisa ratusan MB)"
   if command -v apk >/dev/null 2>&1; then
-    for p in cage chromium font-noto; do
+    for p in cage chromium font-noto seatd; do
       apk add --no-cache "$p" >/dev/null 2>&1 && echo "    + $p" || echo "    ! lewati $p (tidak ada/gagal)"
     done
   elif command -v apt-get >/dev/null 2>&1; then
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cage chromium fonts-noto-core >/dev/null \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cage chromium fonts-noto-core seatd >/dev/null \
       && echo "    + cage chromium" || echo "    ! gagal memasang paket kiosk"
   fi
 fi
@@ -290,10 +294,25 @@ elif [ "$AUTOUPDATE" = 1 ]; then
   if [ ! -d "$DIR/.git" ]; then
     echo "    ! $DIR bukan clone Git; auto-update tidak dipasang" >&2
   else
-    chmod 755 "$DIR/update.sh"
-    printf '#!/bin/sh\n# Dibuat oleh install.sh --auto-update\nexec "%s/update.sh" "$@"\n' "$DIR" \
-      > "$PREFIX/bin/pocotui-update"
-    chmod 755 "$PREFIX/bin/pocotui-update"
+    gsrc() { git -c safe.directory="$DIR" -C "$DIR" "$@"; }
+    url="$(gsrc config --get remote.origin.url || true)"
+    branch="$(gsrc symbolic-ref --short -q HEAD || echo main)"
+    # Root tidak punya kunci SSH pengguna: pakai HTTPS untuk remote GitHub/GitLab via SSH.
+    case "$url" in
+      git@*:*) host="${url#git@}"; url="https://${host%%:*}/${host#*:}" ;;
+      ssh://git@*) rest="${url#ssh://git@}"; url="https://${rest}" ;;
+    esac
+    if [ -z "$url" ]; then
+      echo "    ! remote 'origin' tidak ditemukan; auto-update tidak dipasang" >&2
+    elif ! { [ -d "$UPDATE_SRC/.git" ] || git clone -q --branch "$branch" "$url" "$UPDATE_SRC"; }; then
+      echo "    ! gagal clone $url ke $UPDATE_SRC (repo privat? butuh akses HTTPS)" >&2
+    else
+      git -C "$UPDATE_SRC" remote set-url origin "$url"
+      chown -R root:root "$UPDATE_SRC"; chmod -R go-w "$UPDATE_SRC"
+      echo "    source auto-update: $UPDATE_SRC ($url, branch $branch)"
+      printf '#!/bin/sh\n# Dibuat oleh install.sh --auto-update\nPOCOTUI_REPO=%s exec %s/update.sh "$@"\n' \
+        "$UPDATE_SRC" "$UPDATE_SRC" > "$PREFIX/bin/pocotui-update"
+      chmod 755 "$PREFIX/bin/pocotui-update"
     if [ -d /run/systemd/system ]; then
       printf '%s\n' "[Unit]" "Description=POCO-TUI auto-update dari Git" \
         "After=network-online.target" "Wants=network-online.target" "" \
@@ -320,6 +339,7 @@ elif [ "$AUTOUPDATE" = 1 ]; then
       echo "    ! timer/cron tidak ditemukan; jalankan manual: pocotui-update" >&2
     fi
     echo "    Log: /var/log/pocotui-update.log   Cek manual: pocotui-update --check"
+    fi
   fi
 fi
 

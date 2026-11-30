@@ -1,3 +1,4 @@
+import fcntl
 import hashlib
 import hmac
 import ipaddress
@@ -455,7 +456,7 @@ def _load_sessions():
 def _save_sessions(sessions):
     memory = _memory_sessions()
     memory["sessions"] = dict(sessions)
-    tmp = SESSION_FILE + ".tmp"
+    tmp = "%s.%d.tmp" % (SESSION_FILE, os.getpid())
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
@@ -466,11 +467,28 @@ def _save_sessions(sessions):
         memory["file_failed"] = True
 
 
+class _SessionLock:
+    """Lock antar proses (kiosk.py juga menulis file sesi)."""
+
+    def __enter__(self):
+        try:
+            self.f = open(SESSION_FILE + ".lock", "a")
+            fcntl.flock(self.f, fcntl.LOCK_EX)
+        except OSError:
+            self.f = None
+        return self
+
+    def __exit__(self, *exc):
+        if self.f:
+            self.f.close()
+
+
 def _new_session():
     token = secrets.token_urlsafe(32)
-    sessions = _load_sessions()
-    sessions[_hash(token)] = time.time() + SESSION_SECONDS
-    _save_sessions(sessions)
+    with _SessionLock():
+        sessions = _load_sessions()
+        sessions[_hash(token)] = time.time() + SESSION_SECONDS
+        _save_sessions(sessions)
     return token
 
 
@@ -479,9 +497,10 @@ def _valid_session(token):
 
 
 def _end_session(token):
-    sessions = _load_sessions()
-    if sessions.pop(_hash(token), None) is not None:
-        _save_sessions(sessions)
+    with _SessionLock():
+        sessions = _load_sessions()
+        if sessions.pop(_hash(token), None) is not None:
+            _save_sessions(sessions)
 
 
 LOGIN_MAX_FAILS = 5
@@ -554,7 +573,8 @@ def logout_button():
     logout_all = cols[1].button("Keluar dari semua perangkat")
     if logout or logout_all:
         if logout_all:
-            _save_sessions({})
+            with _SessionLock():
+                _save_sessions({})
         else:
             _end_session(st.query_params.get("auth", ""))
         st.query_params.clear()
