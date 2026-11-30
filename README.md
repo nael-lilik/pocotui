@@ -115,7 +115,8 @@ meng-commit file ini; jika token pernah masuk Git, cabut/rotasi token tersebut.
 | `DASHBOARD_SESSION_FILE` | `~/.pocotui_dashboard_sessions.json` | Penyimpanan token login dashboard |
 | `CAPTIVE_PORT` / `CAPTIVE_PASSWORD` | `8088` / kosong | Port portal / password portal (kosong = tombol "Setuju") |
 | `CAMERA_HOST` / `CAMERA_PORT` | `127.0.0.1` / `8090` | Bind server webcam |
-| `CAMERA_PASSWORD`, `CAMERA_TLS_CERT`, `CAMERA_TLS_KEY` | kosong | Wajib untuk bind selain localhost |
+| `CAMERA_USER` / `CAMERA_PASSWORD` | `camera` / kosong | Login viewer webcam (bisa juga diatur dari menu TUI) |
+| `CAMERA_TLS_CERT`, `CAMERA_TLS_KEY` | kosong | Wajib (bersama password) untuk bind selain localhost |
 | `CAMERA_DEVICE`, `CAMERA_WIDTH/HEIGHT/FPS/QUALITY`, `CAMERA_INPUT_FORMAT` | `/dev/video0`, 640×480, 8 | Parameter capture FFmpeg |
 | `KIOSK_BROWSER` | otomatis | `chromium`, `chromium-browser`, `firefox`, atau `firefox-esr` |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | kosong | Wajib untuk bot Telegram |
@@ -254,7 +255,10 @@ bertingkat sampai 15 menit. Data lokasi sensitif: jangan mengekspos port Redis k
 
 Menu > Monitoring & layanan > **Webcam / CCTV > Jalankan camera stream** menyalakan server MJPEG on-demand
 dari kamera V4L2 (FFmpeg). Capture hanya berjalan selama ada viewer, satu viewer, tanpa rekaman. Default hanya
-`127.0.0.1`; akses jaringan butuh `CAMERA_HOST=0.0.0.0`, `CAMERA_PASSWORD`, dan sertifikat TLS. Log:
+`127.0.0.1`; akses jaringan butuh `CAMERA_HOST=0.0.0.0`, password, dan sertifikat TLS.
+Username dan password viewer diatur di menu **Webcam / CCTV > Username viewer / Password viewer**
+(disimpan di `config.json` dan menimpa `CAMERA_USER`/`CAMERA_PASSWORD` di `.env`; server yang sedang jalan
+dimulai ulang agar langsung berlaku). **Hapus kredensial TUI** kembali memakai nilai `.env`. Log:
 `/run/pocotui/camera.log`. Pada kernel Poco F1 yang pernah diuji, `/dev/video0` gagal dengan
 `VIDIOC_STREAMON: Broken pipe`; streaming nyata bergantung pada driver/media pipeline kernel.
 

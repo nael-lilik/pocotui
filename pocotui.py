@@ -700,6 +700,7 @@ DEFAULTS = dict(
     wifi_lock_bssid=True, idle_hotspot_timeout=1800, low_battery_shutdown=True,
     cpu_profile="balanced", auto_eco_battery=True,
     captive_portal=False,
+    camera_user="", camera_password="",  # kosong = pakai CAMERA_USER/CAMERA_PASSWORD di .env
 )
 
 
@@ -3709,6 +3710,29 @@ def dashboard_menu(app):
     return MenuScreen("Web Dashboard", build)
 
 
+def camera_credentials(app):
+    """User/password webcam: pengaturan TUI (config.json) menimpa .env."""
+    user = app.cfg["camera_user"] or os.environ.get("CAMERA_USER", "").strip() or "camera"
+    password = app.cfg["camera_password"] or os.environ.get("CAMERA_PASSWORD", "")
+    return user, password
+
+
+def val_camera_user(t):
+    if not t:
+        return None                       # kosong = kembali ke .env / "camera"
+    if ":" in t or not re.fullmatch(r"[A-Za-z0-9._@-]{1,32}", t):
+        return "Username 1-32 karakter: huruf, angka, . _ @ - (tanpa ':')"
+    return None
+
+
+def val_camera_password(t):
+    if not t:
+        return None                       # kosong = kembali ke .env
+    if len(t) < 8 or any(ord(ch) < 33 or ord(ch) > 126 for ch in t):
+        return "Password minimal 8 karakter ASCII tanpa spasi"
+    return None
+
+
 def camera_menu(app):
     pid_path = os.path.join(RUN, "camera.pid")
     host = os.environ.get("CAMERA_HOST", "127.0.0.1")
@@ -3732,10 +3756,10 @@ def camera_menu(app):
         except ValueError:
             local_only = host.lower() == "localhost"
         if not local_only and not (
-                os.environ.get("CAMERA_PASSWORD")
+                camera_credentials(a)[1]
                 and os.environ.get("CAMERA_TLS_CERT")
                 and os.environ.get("CAMERA_TLS_KEY")):
-            a.toast("Akses kamera jaringan perlu password dan TLS di .env", "bad", 8)
+            a.toast("Akses kamera jaringan perlu password (menu ini) dan TLS di .env", "bad", 8)
             return
         if not which("ffmpeg"):
             a.toast("ffmpeg tidak ditemukan; pasang ffmpeg untuk kamera", "bad", 8)
@@ -3745,6 +3769,7 @@ def camera_menu(app):
         def launch():
             env = os.environ.copy()
             env["CAMERA_PID_FILE"] = pid_path
+            env["CAMERA_USER"], env["CAMERA_PASSWORD"] = camera_credentials(a)
             with open(os.path.join(RUN, "camera.log"), "a", encoding="utf-8") as log_file:
                 process = subprocess.Popen(
                     [sys.executable, script], stdin=subprocess.DEVNULL,
@@ -3772,6 +3797,31 @@ def camera_menu(app):
         else:
             a.toast("Camera stream dihentikan", "good")
 
+    def apply_credentials(a):
+        # Server yang sedang jalan memakai kredensial lama: mulai ulang agar langsung berlaku.
+        if camera_pid():
+            stop(a)
+            for _ in range(30):              # tunggu proses lama benar-benar berhenti
+                if not camera_pid():
+                    break
+                time.sleep(0.1)
+            start(a)
+        else:
+            a.toast("Kredensial webcam disimpan", "good")
+
+    def set_credential(a, key, title, validate, note):
+        def done(value):
+            a.cfg[key] = value
+            a.cfg.save()
+            apply_credentials(a)
+        current = a.cfg[key] if key == "camera_user" else ""
+        a.push(EditScreen(title, current, done, validate, 32 if key == "camera_user" else 63, note))
+
+    def password_label(a):
+        if a.cfg["camera_password"]:
+            return "diatur (TUI)"
+        return "dari .env" if os.environ.get("CAMERA_PASSWORD") else "BELUM ADA"
+
     def build(a):
         running = bool(camera_pid())
         display_host = host if host in ("127.0.0.1", "::1", "localhost") else "<IP-perangkat>"
@@ -3787,6 +3837,18 @@ def camera_menu(app):
             items.append(Item("Jalankan camera stream", start, value=""))
         items.append(Item("Alamat viewer", lambda a: None,
                           value=lambda a: "%s://%s:%s" % (scheme, display_host, port)))
+        items.append(Item("Username viewer", lambda a: set_credential(
+            a, "camera_user", "Username webcam", val_camera_user, "Kosong = pakai .env / 'camera'"),
+            value=lambda a: camera_credentials(a)[0]))
+        items.append(Item("Password viewer", lambda a: set_credential(
+            a, "camera_password", "Password webcam", val_camera_password,
+            "Min. 8 karakter. Kosong = pakai CAMERA_PASSWORD di .env"),
+            value=password_label))
+        if a.cfg["camera_password"] or a.cfg["camera_user"]:
+            items.append(Item("Hapus kredensial TUI (pakai .env)", lambda a: confirm(
+                a, "Kembali ke user/password dari .env?",
+                lambda: (a.cfg.__setitem__("camera_user", ""), a.cfg.__setitem__("camera_password", ""),
+                         a.cfg.save(), apply_credentials(a))), value=""))
         items.append(Item("Info kamera", lambda a: a.push(TextView(
             "Webcam / CCTV portabel",
             ["", "  Video MJPEG on-demand; tidak merekam otomatis.",
@@ -3794,6 +3856,7 @@ def camera_menu(app):
              "  Hanya satu viewer aktif; ffmpeg berhenti saat viewer tutup.",
              "  Kamera memakai baterai dan dapat menjadi panas.",
              "  Kamera V4L2 dan ffmpeg harus tersedia.",
+             "  Login viewer: username %s + password." % camera_credentials(a)[0],
              "  Akses non-localhost wajib password + HTTPS.",
              "  Log: %s" % os.path.join(RUN, "camera.log")]))))
         return items

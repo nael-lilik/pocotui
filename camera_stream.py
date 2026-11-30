@@ -50,6 +50,7 @@ def camera_config():
         "height": height,
         "fps": fps,
         "quality": quality,
+        "user": os.environ.get("CAMERA_USER", "").strip() or "camera",
         "password": os.environ.get("CAMERA_PASSWORD", ""),
         "cert": os.environ.get("CAMERA_TLS_CERT", ""),
         "key": os.environ.get("CAMERA_TLS_KEY", ""),
@@ -139,8 +140,8 @@ def handler_for(config):
                 user, supplied = base64.b64decode(encoded, validate=True).decode().split(":", 1)
             except (ValueError, UnicodeDecodeError):
                 scheme, user, supplied = "", "", ""
-            if (scheme.lower() == "basic" and hmac.compare_digest(user, "camera")
-                    and hmac.compare_digest(supplied, password)):
+            if (scheme.lower() == "basic" and hmac.compare_digest(user.encode(), config["user"].encode())
+                    and hmac.compare_digest(supplied.encode(), password.encode())):
                 return True
             self.send_response(401)
             self.send_header("WWW-Authenticate", 'Basic realm="POCO-TUI Camera", charset="UTF-8"')

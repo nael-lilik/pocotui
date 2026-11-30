@@ -137,6 +137,17 @@ Jika di wizard Anda menjawab `y` untuk akses dari perangkat lain:
 Belum mengaktifkannya? Jalankan lagi `sudo ./setup.sh`, jawab `y` pada akses dari perangkat lain, lalu
 `sudo rc-service pocotui-dashboard restart` (atau `systemctl restart pocotui-dashboard`).
 
+### Webcam dengan username dan password
+
+1. Menu > **Monitoring & layanan > Webcam / CCTV**.
+2. **Username viewer**: ketik username (huruf, angka, `. _ @ -`), lalu `[SIMPAN]`.
+3. **Password viewer**: ketik minimal 8 karakter, lalu `[SIMPAN]`. Jika server kamera sedang jalan, server
+   dimulai ulang otomatis dengan login baru.
+4. Buka alamat viewer di browser; browser meminta username dan password tersebut.
+
+Untuk akses dari perangkat lain, `CAMERA_HOST=0.0.0.0` dan sertifikat TLS juga diperlukan (wizard
+`setup.sh` bisa menyiapkannya). **Hapus kredensial TUI** kembali memakai nilai di `.env`.
+
 ## 7. Mode kiosk di layar HP
 
 Mode kiosk menampilkan dashboard web layar penuh langsung di layar HP, misalnya untuk dipajang.
