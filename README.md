@@ -338,6 +338,7 @@ menit tanpa klien. Keduanya bisa diubah di Menu > Sistem; mode `--demo` tidak me
 | Pesan error tidak terlihat | Pesan juga tercatat di tab Log |
 | Login dashboard kembali ke form | Pastikan `DASHBOARD_SESSION_FILE` bisa ditulis (atau biarkan default) |
 | Mode kiosk tidak mau masuk | Menu menyebut paket yang kurang; `sudo ./install.sh --kiosk`; lihat `/run/pocotui/kiosk.log` |
+| Kiosk: `No backend was able to open a seat` | Pasang seatd: `apk add seatd` (kiosk memakai `seatd-launch`; logind hanya dipakai dari sesi login) |
 | Auto-update tidak jalan | `sudo pocotui-update --check`; `/var/log/pocotui-update.log`; pasang ulang `--auto-update` |
 | Redis `Connection refused` | `rc-service redis status` / `systemctl status redis-server`, cek `REDIS_URL` |
 | Font terlalu kecil/besar | Ubah daftar font di `pocotui-tty`; karakter aneh: Pengaturan > Tampilan & daya > ASCII atau `--ascii` |
