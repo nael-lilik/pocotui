@@ -33,7 +33,8 @@ chmod 700 "$(dirname "$ENV_FILE")"
 
 # --------------------------------------------------------------- helper .env
 TMP="$(mktemp "$(dirname "$ENV_FILE")/.env.XXXXXX")"
-trap 'rm -f "$TMP"' EXIT
+trap 'stty echo 2>/dev/null; rm -f "$TMP" "$TMP.new"' EXIT
+trap 'exit 130' INT TERM
 if [ -f "$ENV_FILE" ]; then
   cp "$ENV_FILE" "$ENV_FILE.bak.$(date +%Y%m%d%H%M%S)"
   cp "$ENV_FILE" "$TMP"
@@ -57,7 +58,9 @@ get() {
 set_kv() {
   quoted="'$(printf '%s' "$2" | sed "s/'/'\\\\''/g")'"
   if grep -q "^$1=" "$TMP"; then
-    awk -v k="$1" -v v="$quoted" 'index($0, k "=") == 1 { print k "=" v; next } { print }' \
+    # Nilai lewat ENVIRON, bukan -v: awk -v menafsirkan backslash (\n jadi baris baru).
+    SETKV_VALUE="$quoted" awk -v k="$1" \
+      'index($0, k "=") == 1 { print k "=" ENVIRON["SETKV_VALUE"]; next } { print }' \
       "$TMP" > "$TMP.new" && mv "$TMP.new" "$TMP"
   else
     printf '%s=%s\n' "$1" "$quoted" >> "$TMP"
@@ -75,17 +78,21 @@ ask() {
   set_kv "$1" "$val"
 }
 
-# ask_secret KEY "Pertanyaan" -> kosong = pertahankan nilai lama / buat acak.
+# ask_secret KEY "Pertanyaan" [noauto] -> kosong = pertahankan nilai lama / buat acak
+# (noauto: jangan buat acak, mis. token dari pihak luar).
 ask_secret() {
   cur="$(get "$1")"
   if [ "$YES" = 1 ]; then val=""
   else
-    if [ -n "$cur" ]; then hint="Enter = tetap"; else hint="Enter = buat acak"; fi
+    if [ -n "$cur" ]; then hint="Enter = tetap"
+    elif [ "$3" = noauto ]; then hint="Enter = kosong"
+    else hint="Enter = buat acak"; fi
     printf '%s (%s): ' "$2" "$hint"
     stty -echo 2>/dev/null || true; read -r val || val=""; stty echo 2>/dev/null || true; echo
   fi
   if [ -z "$val" ]; then
     if [ -n "$cur" ]; then val="$cur"
+    elif [ "$3" = noauto ]; then val=""
     else
       val="$(head -c 18 /dev/urandom | base64 | tr -d '/+=\n')"
       GENERATED="${GENERATED}  $1=$val\n"
@@ -123,10 +130,21 @@ if yesno "Izinkan akses dashboard/kamera dari perangkat lain (butuh TLS)?" n; th
     mkdir -p "$TLS_DIR"; chmod 700 "$TLS_DIR"
     cert="$TLS_DIR/cert.pem"; key="$TLS_DIR/key.pem"
     host="$(hostname 2>/dev/null || echo pocotui)"
-    # SAN: IP gateway hotspot default + nama host + loopback.
-    openssl req -x509 -newkey rsa:2048 -nodes -days 825 -keyout "$key" -out "$cert" \
-      -subj "/CN=$host" \
-      -addext "subjectAltName=DNS:$host,DNS:localhost,IP:192.168.50.1,IP:127.0.0.1" >/dev/null 2>&1
+    # SAN: IP gateway hotspot (dari config.json bila ada) + nama host + loopback.
+    gw="$(python3 -c 'import ipaddress,json,sys
+try: print(next(ipaddress.ip_network(json.load(open(sys.argv[1]))["subnet"], strict=False).hosts()))
+except Exception: pass' /etc/pocotui/config.json 2>/dev/null)"
+    gw="${gw:-192.168.50.1}"
+    san="subjectAltName=DNS:$host,DNS:localhost,IP:$gw,IP:127.0.0.1"
+    # Lewat file config (bukan -addext) agar jalan juga di OpenSSL < 1.1.1 / LibreSSL.
+    sslcnf="$TLS_DIR/openssl.cnf"
+    printf '[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=%s\n[ext]\n%s\n' \
+      "$host" "$san" > "$sslcnf"
+    if ! out="$(openssl req -x509 -newkey rsa:2048 -nodes -days 825 -keyout "$key" -out "$cert" \
+        -config "$sslcnf" 2>&1)"; then
+      echo "Gagal membuat sertifikat TLS:" >&2; echo "$out" >&2; exit 1
+    fi
+    rm -f "$sslcnf"
     chmod 600 "$key"; chmod 644 "$cert"
     echo "    sertifikat self-signed dibuat: $cert"
   fi
@@ -152,7 +170,7 @@ ask CAPTIVE_PORT "Port captive portal" "8088"
 echo
 echo "== Bot Telegram (opsional) =="
 if yesno "Konfigurasi bot Telegram?" n; then
-  ask_secret TELEGRAM_BOT_TOKEN "Token bot dari @BotFather"
+  ask_secret TELEGRAM_BOT_TOKEN "Token bot dari @BotFather" noauto
   ask TELEGRAM_CHAT_ID "Chat ID pemilik" ""
   ask TELEGRAM_ALLOWED_USER_ID "User ID yang diizinkan di grup (kosong = hanya chat pribadi)" ""
 fi
