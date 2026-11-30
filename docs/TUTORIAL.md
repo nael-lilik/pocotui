@@ -134,6 +134,11 @@ Jika di wizard Anda menjawab `y` untuk akses dari perangkat lain:
    login otomatis 30 hari, tetapi jangan membagikannya.
 5. Selesai? Tekan **Keluar**. Kehilangan laptop? Tekan **Keluar dari semua perangkat** dari perangkat lain.
 
+**Mengatur dari web:** pilih **⚙️ Pengaturan** di bagian atas dashboard. Di sana Anda bisa menyalakan atau
+mematikan hotspot, mengganti SSID/sandi/channel, DNS dan subnet, memutus atau memblokir klien, serta mengatur
+profil CPU dan layar HP. Klik **Simpan** di tiap tab; jika muncul "Terapkan sekarang", klik untuk me-restart
+hotspot. Halaman ini butuh TUI yang sedang berjalan dan `DASHBOARD_PASSWORD` yang sudah diatur.
+
 Belum mengaktifkannya? Jalankan lagi `sudo ./setup.sh`, jawab `y` pada akses dari perangkat lain, lalu
 `sudo rc-service pocotui-dashboard restart` (atau `systemctl restart pocotui-dashboard`).
 
