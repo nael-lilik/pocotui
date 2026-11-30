@@ -31,7 +31,6 @@ import random
 import re
 import secrets
 import select
-import shlex
 import shutil
 import signal
 import socket
@@ -66,7 +65,6 @@ ENV_FILES = (
 try:
     from pocotui_env import load_project_env
 except ImportError:
-    import sys
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from pocotui_env import load_project_env
 
@@ -869,6 +867,43 @@ class Display:
 # ----------------------------------------------------------------------------
 # Hotspot
 # ----------------------------------------------------------------------------
+def captive_port():
+    try:
+        return int(os.environ.get("CAPTIVE_PORT", "8088"))
+    except ValueError:
+        return 8088
+
+
+def script_path(name):
+    here = os.path.dirname(os.path.abspath(__file__))
+    for base in (here, "/usr/local/bin", "/usr/bin"):
+        path = os.path.join(base, name)
+        if os.path.isfile(path):
+            return path
+    return os.path.join(here, name)
+
+
+CAPTIVE_SESSION_SECONDS = 12 * 3600
+
+
+def captive_allow(ip):
+    """Buka akses internet untuk satu IP klien hotspot (dipanggil captive_portal.py)."""
+    ip = str(ipaddress.IPv4Address(ip))
+    if which("nft"):
+        rc, out = sh(["nft", "add", "element", "ip", "pocotui", "captive_allowed",
+                      "{ %s timeout %ds }" % (ip, CAPTIVE_SESSION_SECONDS)])
+    elif which("iptables"):
+        rc, out = sh(["iptables", "-C", "POCOTUI_CP", "-s", ip, "-j", "RETURN"])
+        if rc:
+            rc, out = sh(["iptables", "-I", "POCOTUI_CP", "-s", ip, "-j", "RETURN"])
+            if not rc:
+                rc, out = sh(["iptables", "-t", "nat", "-I", "POCOTUI_CPNAT", "-s", ip, "-j", "RETURN"])
+    else:
+        rc, out = 1, "iptables / nftables belum terpasang"
+    if rc:
+        raise RuntimeError(out[-120:])
+
+
 class Hotspot:
     def __init__(self, app):
         self.app = app
@@ -1126,22 +1161,7 @@ class Hotspot:
             "log-facility=%s/dnsmasq.log" % RUN,
             "log-dhcp",
         ]
-        try:
-            captive = bool(self.cfg.get("captive_portal")) if hasattr(self.cfg, "get") else bool(self.cfg["captive_portal"])
-        except Exception:
-            try:
-                captive = bool(getattr(self.cfg, "captive_portal", False))
-            except Exception:
-                captive = False
-        if captive:
-            lines = [l for l in lines if not l.startswith("server=")]
-            lines += ["address=/#/%s" % gw]
-        else:
-            try:
-                dns_list = self.cfg.get("dns") if hasattr(self.cfg, "get") else self.cfg["dns"]
-            except Exception:
-                dns_list = getattr(self.cfg, "dns", ["8.8.8.8", "1.1.1.1"])
-            lines += ["server=%s" % d for d in dns_list]
+        lines += ["server=%s" % d for d in self.cfg["dns"]]
         with open("%s/dnsmasq.conf" % RUN, "w") as f:
             f.write("\n".join(lines) + "\n")
 
@@ -1149,13 +1169,28 @@ class Hotspot:
     def fw_apply(self, ap, up):
         net = str(self.net())
         nat = self.cfg["nat"]
+        captive = bool(self.cfg["captive_portal"])
         if which("nft"):
             out_if = 'oifname "%s"' % up if up else 'oifname != "%s"' % ap
             script = ["table ip pocotui {",
                       " chain postrouting { type nat hook postrouting priority srcnat; policy accept;"]
             if nat:
                 script.append('  ip saddr %s %s counter masquerade comment "pocotui"' % (net, out_if))
-            script += [" }", "}"]
+            script.append(" }")
+            if captive:
+                # Klien yang belum login: HTTP dialihkan ke portal, forwarding lain dibuang.
+                # Chain forward ini (prioritas -10) berjalan sebelum inet filter; drop di sini final.
+                script += [
+                    " set captive_allowed { type ipv4_addr; flags timeout; }",
+                    " chain captive_pre { type nat hook prerouting priority dstnat; policy accept;",
+                    '  iifname "%s" ip saddr != @captive_allowed tcp dport 80 redirect to :%d comment "pocotui"'
+                    % (ap, captive_port()),
+                    " }",
+                    " chain captive_fwd { type filter hook forward priority -10; policy accept;",
+                    '  iifname "%s" ip saddr != @captive_allowed counter drop comment "pocotui"' % ap,
+                    " }",
+                ]
+            script.append("}")
             rc, output = sh(["nft", "-f", "-"], inp="\n".join(script) + "\n")
             if rc:
                 raise RuntimeError("nft NAT: %s" % output[-120:])
@@ -1221,6 +1256,15 @@ class Hotspot:
                 "iptables -A POCOTUI_IN -i %s -p udp --dport 68 -j ACCEPT" % ap,
                 "iptables -I INPUT -j POCOTUI_IN",
             ]
+            if captive:
+                cmds += [
+                    "iptables -N POCOTUI_CP", "iptables -t nat -N POCOTUI_CPNAT",
+                    "iptables -A POCOTUI_CP -j DROP",
+                    "iptables -t nat -A POCOTUI_CPNAT -p tcp --dport 80 -j REDIRECT --to-ports %d"
+                    % captive_port(),
+                    "iptables -A POCOTUI_FWD -i %s -j POCOTUI_CP" % ap,
+                    "iptables -t nat -I PREROUTING -i %s -j POCOTUI_CPNAT" % ap,
+                ]
             if nat:
                 cmds += [
                     "iptables -A POCOTUI_FWD -i %s %s -j ACCEPT" % (ap, o),
@@ -1242,7 +1286,10 @@ class Hotspot:
                       "iptables -X POCOTUI_IN", "iptables -D FORWARD -j POCOTUI_FWD",
                       "iptables -F POCOTUI_FWD", "iptables -X POCOTUI_FWD",
                       "iptables -t nat -D POSTROUTING -j POCOTUI",
-                      "iptables -t nat -F POCOTUI", "iptables -t nat -X POCOTUI"]:
+                      "iptables -t nat -F POCOTUI", "iptables -t nat -X POCOTUI",
+                      "iptables -F POCOTUI_CP", "iptables -X POCOTUI_CP",
+                      "iptables -t nat -D PREROUTING -i %s -j POCOTUI_CPNAT" % (ap or ""),
+                      "iptables -t nat -F POCOTUI_CPNAT", "iptables -t nat -X POCOTUI_CPNAT"]:
                 sh(c)
         if which("nft"):
             if ap:
@@ -1364,6 +1411,8 @@ class Hotspot:
             if not ok:
                 raise RuntimeError("gagal mengatur jalur upstream klien: %s" % route_error)
             self.fw_apply(ap, up_rule)
+            if c["captive_portal"]:
+                self.start_captive_portal()
             self.active_upstream = up
             cn = net_counters().get(ap, (0, 0))
             self.base = cn
@@ -1381,8 +1430,23 @@ class Hotspot:
             self.state, self.error = "error", str(e)
             raise
 
+    def start_captive_portal(self):
+        script = script_path("captive_portal.py")
+        env = os.environ.copy()
+        env["POCOTUI_RUN"] = RUN
+        env["CAPTIVE_PORT"] = str(captive_port())
+        log = open("%s/captive.log" % RUN, "ab")
+        proc = subprocess.Popen([sys.executable, script], env=env, stdout=log, stderr=log,
+                                stdin=subprocess.DEVNULL, start_new_session=True)
+        log.close()
+        wr("%s/captive.pid" % RUN, str(proc.pid))
+        time.sleep(0.5)
+        if proc.poll() is not None:
+            tail = rd("%s/captive.log" % RUN).splitlines()[-1:] or ["keluar"]
+            raise RuntimeError("captive portal gagal: %s" % tail[0][-90:])
+
     def _cleanup(self, ap, quiet=False):
-        for n in ("dnsmasq", "hostapd"):
+        for n in ("dnsmasq", "hostapd", "captive"):
             p = self.pid(n)
             if p:
                 try:
@@ -1404,7 +1468,7 @@ class Hotspot:
             sh("ip addr flush dev %s" % ap)
             if which("nmcli"):
                 sh("nmcli dev set %s managed yes" % ap)
-        for n in ("dnsmasq", "hostapd"):
+        for n in ("dnsmasq", "hostapd", "captive"):
             try:
                 os.remove("%s/%s.pid" % (RUN, n))
             except OSError:
@@ -1581,7 +1645,7 @@ class Stats(threading.Thread):
 
     # -- sampel nyata --------------------------------------------------------
     def sample(self):
-        app, hs = self.app, self.app.hs
+        hs = self.app.hs
         now = time.time()
         d = {"ts": now}
         cores = []
@@ -2524,7 +2588,6 @@ def choose_cpu_profile(app):
 
 
 def client_action(app, mac, what):
-    ap = app.hs.ap or "wlan0"
 
     def fn():
         if app.demo:
@@ -3128,17 +3191,6 @@ def dashboard_menu(app):
     systemd_unit = "/etc/systemd/system/pocotui-dashboard.service"
     openrc_service = "/etc/init.d/pocotui-dashboard"
 
-    def _script_path(name):
-        candidates = [
-            os.path.join("/usr/local/bin", name),
-            os.path.join("/usr/bin", name),
-            os.path.join(os.path.dirname(os.path.abspath(__file__)), name),
-        ]
-        for path in candidates:
-            if os.path.isfile(path):
-                return path
-        return candidates[-1]
-
     def service_manager():
         if os.path.isfile(systemd_unit) and which("systemctl"):
             return "systemctl"
@@ -3196,7 +3248,7 @@ def dashboard_menu(app):
         if not which("streamlit"):
             a.toast("Streamlit tidak ditemukan; pasang dependency dashboard", "bad", 8)
             return
-        script = _script_path("pocotui_dashboard.py")
+        script = script_path("pocotui_dashboard.py")
         log_path = os.path.join(RUN, "dashboard.log")
 
         def launch():
@@ -3278,18 +3330,6 @@ def camera_menu(app):
     pid_path = os.path.join(RUN, "camera.pid")
     host = os.environ.get("CAMERA_HOST", "127.0.0.1")
     port = os.environ.get("CAMERA_PORT", "8090")
-    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "camera_stream.py")
-
-    def _script_path(name):
-        candidates = [
-            os.path.join("/usr/local/bin", name),
-            os.path.join("/usr/bin", name),
-            os.path.join(os.path.dirname(os.path.abspath(__file__)), name),
-        ]
-        for path in candidates:
-            if os.path.isfile(path):
-                return path
-        return candidates[-1]
 
     def camera_pid():
         try:
@@ -3317,7 +3357,7 @@ def camera_menu(app):
         if not which("ffmpeg"):
             a.toast("ffmpeg tidak ditemukan; pasang ffmpeg untuk kamera", "bad", 8)
             return
-        script = _script_path("camera_stream.py")
+        script = script_path("camera_stream.py")
 
         def launch():
             env = os.environ.copy()
