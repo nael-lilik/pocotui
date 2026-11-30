@@ -24,8 +24,19 @@ log() {
 [ "$(id -u)" = 0 ] || { echo "Harus dijalankan sebagai root (sudo/doas)." >&2; exit 1; }
 [ -d "$REPO/.git" ] || { log "bukan repo Git: $REPO"; exit 1; }
 
-# Repo milik pengguna biasa, dijalankan sebagai root: izinkan secara eksplisit.
-g() { git -c safe.directory="$REPO" -C "$REPO" "$@"; }
+# Dijalankan root: repo harus milik root dan tidak bisa ditulis akun lain, kalau tidak
+# akun biasa bisa menyisipkan kode (update.sh, hook git, .git/config) yang dijalankan root.
+for path in "$REPO" "$REPO/.git" "$REPO/.git/config" "$REPO/update.sh" "$REPO/install.sh"; do
+  perm="$(stat -c '%u %a' "$path" 2>/dev/null || echo '? ?')"
+  uid="${perm%% *}"; mode="${perm#* }"
+  case "$mode" in *[2367]?|*[2367]) bad=1 ;; *) bad=0 ;; esac
+  if [ "$uid" != 0 ] || [ "$bad" = 1 ]; then
+    log "tidak aman: $path harus milik root & tidak bisa ditulis grup/lainnya (pasang ulang dengan install.sh --auto-update)"
+    exit 1
+  fi
+done
+# Hook & fsmonitor dimatikan: tidak ada perintah dari konfigurasi repo yang ikut dijalankan.
+g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false -C "$REPO" "$@"; }
 
 # Satu proses update pada satu waktu.
 if command -v flock >/dev/null 2>&1; then
@@ -40,6 +51,11 @@ upstream="$(g rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || 
 
 if ! out="$(g fetch --quiet 2>&1)"; then
   log "git fetch gagal: $out"; exit 1
+fi
+
+# Jangan memulai ulang dashboard di bawah mode kiosk yang sedang tampil; coba lagi jam berikutnya.
+if pgrep -f "kiosk.py" >/dev/null 2>&1; then
+  [ "$CHECK" = 1 ] || { log "mode kiosk aktif; update ditunda"; exit 0; }
 fi
 
 local_rev="$(g rev-parse HEAD)"
@@ -65,9 +81,6 @@ fi
 log "memperbarui $(g rev-parse --short HEAD) -> $(g rev-parse --short '@{u}'):"
 echo "$new" | sed 's/^/    /' | tee -a "$LOG" 2>/dev/null || true
 g merge --ff-only --quiet '@{u}'
-# Berkas hasil git pull dimiliki root bila dijalankan root; kembalikan ke pemilik repo.
-owner="$(stat -c %u:%g "$REPO" 2>/dev/null || true)"
-[ -n "$owner" ] && chown -R "$owner" "$REPO" 2>/dev/null || true
 
 if "$REPO/install.sh" --update >> "$LOG" 2>&1; then
   log "update selesai: $(g rev-parse --short HEAD)"

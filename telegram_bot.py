@@ -104,7 +104,32 @@ def _mem():
 
 
 def _ip():
-    return "🌐 IP      : " + (run("ip -4 addr show 2>/dev/null | grep -oP 'inet \\K[\\d.]+' | grep -v '^127\\.' | tr '\\n' ' '").strip() or "?")
+    # awk, bukan grep -P: busybox (Alpine/postmarketOS) tidak mendukung -P.
+    out = run(["ip", "-4", "-o", "addr", "show"])
+    addrs = [f.split("/")[0] for line in out.splitlines() for i, f in enumerate(line.split())
+             if i > 0 and line.split()[i - 1] == "inet" and not f.startswith("127.")]
+    return "🌐 IP      : " + (" ".join(addrs) or "?")
+
+
+def hotspot_iface():
+    """Interface AP yang dipakai POCO-TUI (ap0 virtual, atau wlan langsung)."""
+    for path in ("/run/pocotui/state.json",):
+        try:
+            with open(path) as f:
+                ap = json.load(f).get("ap")
+            if ap:
+                return ap
+        except (OSError, ValueError, AttributeError):
+            pass
+    try:
+        with open(os.environ.get("POCOTUI_CONFIG", "/etc/pocotui/config.json")) as f:
+            cfg = json.load(f)
+        if not cfg.get("virtual_ap", True):
+            wlan = cfg.get("wlan", "auto")
+            return "wlan0" if wlan in ("", "auto") else wlan
+        return cfg.get("ap_name", "ap0")
+    except (OSError, ValueError, AttributeError):
+        return "ap0"
 
 
 def _internet():
@@ -113,7 +138,7 @@ def _internet():
 
 
 def _clients():
-    out = run("ip neigh show dev ap0 2>/dev/null").strip()
+    out = run(["ip", "neigh", "show", "dev", hotspot_iface()]).strip()
     rows = [line for line in out.splitlines() if "lladdr" in line and "FAILED" not in line]
     return f"👥 Klien   : {len(rows)} terhubung" + ("".join("\n   " + r.split()[0] for r in rows) if rows else "")
 
@@ -132,20 +157,26 @@ def system_status():
 
 # Jawaban lokal tanpa LLM: kata kunci (ID/EN) -> fungsi pembaca data perangkat.
 LOCAL_TOPICS = (
-    (("baterai", "battery", "batre", "daya", "cas", "charging"), _battery),
-    (("suhu", "temp", "panas", "hot"), _temp),
-    (("internet", "online", "offline", "koneksi", "connected", "ping"), _internet),
-    (("klien", "client", "terhubung", "pengguna", "user", "device", "perangkat"), _clients),
-    (("lte", "sinyal", "signal", "operator", "modem", "4g", "seluler"), _lte),
-    (("ip", "alamat"), _ip),
-    (("ram", "memori", "memory", "mem"), _mem),
-    (("load", "cpu", "beban"), _load),
+    (("baterai", "battery", "batre", "charging"), _battery),
+    (("suhu", "temperature", "panas"), _temp),
+    (("internet", "online", "offline", "koneksi"), _internet),
+    (("klien", "clients", "terhubung"), _clients),
+    (("lte", "sinyal", "signal", "operator", "modem", "4g"), _lte),
+    (("ip",), _ip),
+    (("ram", "memori", "memory"), _mem),
+    (("cpu", "load"), _load),
 )
 
 
-def local_answer(text):
-    """Jawab pertanyaan umum langsung dari data perangkat; None jika tidak dikenali."""
+def local_answer(text, strict=False):
+    """Jawab pertanyaan umum langsung dari data perangkat; None jika tidak dikenali.
+
+    strict: hanya pesan pendek (<= 6 kata) yang dijawab lokal, agar pertanyaan umum yang
+    kebetulan memuat kata kunci ("cara menambah user docker") tetap diteruskan ke LLM.
+    """
     words = set(re.findall(r"[a-z0-9]+", text.lower()))
+    if strict and len(re.findall(r"\S+", text)) > 6:
+        return None
     parts = [fn() for keys, fn in LOCAL_TOPICS if words & set(keys)]
     if not parts and words & {"status", "kondisi", "keadaan", "cek"}:
         return system_status()
@@ -153,12 +184,21 @@ def local_answer(text):
 
 
 # BOT_LLM: auto (pakai LLM hanya jika dikonfigurasi), off (tanpa LLM), on (selalu coba LLM).
-LLM_MODE = os.environ.get("BOT_LLM", "auto").strip().lower() or "auto"
+def _normalize_mode(value):
+    value = (value or "").strip().lower()
+    if value in ("off", "0", "false", "no", "tidak", "mati"):
+        return "off"
+    if value in ("on", "1", "true", "yes", "ya", "nyala"):
+        return "on"
+    return "auto"
+
+
+LLM_MODE = _normalize_mode(os.environ.get("BOT_LLM", "auto"))
 
 
 def set_llm_mode(mode):
     global LLM_MODE
-    LLM_MODE = mode
+    LLM_MODE = _normalize_mode(mode)
 
 
 def llm_available():
@@ -266,7 +306,10 @@ def handle(text):
         q = text.split(" ", 1)[1]
         if not llm_available():
             return local_answer(q) or "LLM nonaktif. " + NOT_UNDERSTOOD
-        return ask_llm(q)
+        reply = ask_llm(q)
+        if not reply or reply.startswith("LLM error"):
+            return (local_answer(q) or system_status()) + "\n(LLM tidak bisa dihubungi)"
+        return reply
     if t.startswith("/docker ") or t.startswith("/podman "):
         cmd = text.split(" ", 1)[1]
         return docker_cmd(cmd)[:4000]
@@ -286,7 +329,7 @@ def handle(text):
     if t in ("/blescan", "blescan", "/ble scan", "ble scan"):
         return run("bluetoothctl scan on 2>/dev/null; sleep 8; bluetoothctl devices 2>&1 | grep -i 'Device' ; bluetoothctl scan off 2>/dev/null", timeout=20).strip()[:4000] or "(no output)"
     if t in ("/hotspot clients", "hotspot clients", "/hotspotclients"):
-        return run("ip neigh show dev ap0 2>/dev/null; echo '---'; cat /proc/net/arp 2>/dev/null | grep ap0").strip()[:4000] or "(no clients)"
+        return _clients()[:4000]
     if t in ("/help", "help"):
         return ("⚡ NURA COMMANDS ⚡\n"
                 "/status\n"
@@ -296,7 +339,8 @@ def handle(text):
                 "/sms\n/lte\n/ask <q>\n/llm [on|off|auto]\n/help\n"
                 "Atau tanya bebas: baterai, suhu, internet, klien, LTE, IP, RAM.")
     # Pertanyaan umum dijawab lokal dulu; LLM hanya untuk yang tidak dikenali.
-    answer = local_answer(text)
+    # Dengan LLM aktif, hanya pertanyaan pendek yang dijawab lokal (lihat local_answer).
+    answer = local_answer(text, strict=llm_available())
     if answer:
         return answer
     if not llm_available():
@@ -309,6 +353,7 @@ def handle(text):
 
 def self_check():
     last_inet = "OK"
+    battery_warned = False
     while True:
         try:
             inet = "OK" if "1 received" in run("ping -c1 -W3 8.8.8.8 2>/dev/null") else "FAIL"
@@ -317,8 +362,12 @@ def self_check():
             elif inet == "OK" and last_inet == "FAIL":
                 tg("sendMessage", {"chat_id": CHAT_ID, "text": "✅ Internet restored"})
             bat = run("cat /sys/class/power_supply/*/capacity 2>/dev/null | head -1").strip()
-            if bat.isdigit() and int(bat) <= 15:
-                tg("sendMessage", {"chat_id": CHAT_ID, "text": f"🔋 LOW BATTERY: {bat}%"})
+            if bat.isdigit():
+                if int(bat) <= 15 and not battery_warned:
+                    tg("sendMessage", {"chat_id": CHAT_ID, "text": f"🔋 LOW BATTERY: {bat}%"})
+                    battery_warned = True
+                elif int(bat) > 20:
+                    battery_warned = False   # peringatan lagi hanya setelah sempat terisi
             last_inet = inet
         except Exception:
             pass

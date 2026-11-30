@@ -56,11 +56,22 @@ def find_browser():
     return None
 
 
+def seat_wrapper():
+    """cage butuh seat: pakai logind/seatd yang berjalan, atau jalankan lewat seatd-launch."""
+    if os.path.isdir("/run/systemd/seats") or os.path.exists("/run/seatd.sock"):
+        return []
+    if shutil.which("seatd-launch"):
+        return ["seatd-launch", "--"]
+    return None
+
+
 def missing_requirements():
     """Daftar paket yang kurang; kosong berarti kiosk bisa dijalankan."""
     missing = []
     if not shutil.which("cage"):
         missing.append("cage")
+    if seat_wrapper() is None:
+        missing.append("seatd (atau logind)")
     if not find_browser():
         missing.append("browser (chromium/firefox)")
     if not shutil.which("streamlit"):
@@ -107,6 +118,13 @@ def session_file():
 
 def _update_sessions(change):
     path = session_file()
+    # Lock & nama tmp sama dengan dashboard_streamlit.py: tidak saling menimpa sesi.
+    with open(path + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _update_sessions_locked(path, change)
+
+
+def _update_sessions_locked(path, change):
     try:
         with open(path) as f:
             sessions = json.load(f)
@@ -115,7 +133,7 @@ def _update_sessions(change):
     except (OSError, ValueError):
         sessions = {}
     change(sessions)
-    tmp = path + ".tmp"
+    tmp = "%s.%d.tmp" % (path, os.getpid())
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump(sessions, f)
@@ -204,7 +222,7 @@ def launch(url):
         browser += ["--profile", profile]
     browser.append(url)
     log("menjalankan %s di cage" % name)
-    return subprocess.Popen(["cage", "-s", "--"] + browser, env=env,
+    return subprocess.Popen(seat_wrapper() + ["cage", "-s", "--"] + browser, env=env,
                             stdout=subprocess.DEVNULL, stderr=open(os.path.join(pocotui.RUN, "kiosk.log"), "ab"),
                             start_new_session=True)
 
@@ -226,6 +244,10 @@ def back_to_tui():
     """Kembali ke TUI di terminal yang sama (systemd/inittab tetap mengawasi proses ini)."""
     argv = json.loads(os.environ.get("POCOTUI_ARGV", "[]")) or [pocotui.script_path("pocotui.py")]
     os.environ.pop("POCOTUI_ARGV", None)
+    # Lewat pocotui-tty bila ada: font konsol besar dipasang lagi (cage bisa mengubahnya).
+    tty = shutil.which("pocotui-tty")
+    if tty:
+        os.execv(tty, [tty] + argv[1:])
     os.execv(sys.executable, [sys.executable] + argv)
 
 
@@ -235,6 +257,20 @@ def run():
         log("tidak bisa masuk mode kiosk, kurang: %s" % ", ".join(missing))
         time.sleep(4)
         return
+    # Ambil alih tombol sedini mungkin: selama menunggu dashboard, POWER tidak boleh
+    # sampai ke logind/acpid (bisa suspend/poweroff).
+    fds = open_power_keys()
+    try:
+        run_kiosk(fds)
+    finally:
+        for fd in fds:          # menutup fd = melepas grab
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def run_kiosk(fds):
     url = dashboard_url()
     if not ensure_dashboard(url):
         log("dashboard web tidak menjawab di %s" % url)
@@ -247,7 +283,6 @@ def run():
         log("gagal membuat token login: %s" % error)
     if token:
         url += "?auth=" + token
-    fds = open_power_keys()
     proc = launch(url)
     state = {}
     try:
@@ -258,11 +293,6 @@ def run():
     finally:
         stop(proc)
         revoke_token(token)
-        for fd in fds:          # menutup fd = melepas grab
-            try:
-                os.close(fd)
-            except OSError:
-                pass
     if proc.returncode not in (0, None, -signal.SIGTERM):
         log("browser berhenti (kode %s); lihat %s/kiosk.log" % (proc.returncode, pocotui.RUN))
         time.sleep(3)

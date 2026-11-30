@@ -84,7 +84,9 @@ sudo pocotui-update                  # perbarui sekarang
 sudo ./install.sh --no-auto-update   # matikan
 ```
 
-Tiap jam (systemd timer, atau cron `/etc/periodic/hourly` di Alpine/postmarketOS) `update.sh`
+Auto-update memakai salinan source terpisah di `/opt/pocotui` milik root (di-clone dari remote
+`origin` lewat HTTPS; remote SSH otomatis diubah ke HTTPS), bukan clone Anda, sehingga akun biasa tidak
+bisa menyisipkan kode yang dijalankan root. Repo privat butuh akses HTTPS. Tiap jam (systemd timer, atau cron `/etc/periodic/hourly` di Alpine/postmarketOS) `update.sh`
 menjalankan `git fetch`, lalu fast-forward ke branch upstream dan `install.sh --update` jika ada
 commit baru. Update dilewati bila ada perubahan lokal yang belum di-commit atau riwayat bercabang,
 jadi tidak ada yang ditimpa. Dashboard web dimulai ulang otomatis; TUI yang sedang berjalan memakai
