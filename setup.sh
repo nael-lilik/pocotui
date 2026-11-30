@@ -123,6 +123,7 @@ ask_secret DASHBOARD_PASSWORD "Password dashboard"
 if yesno "Izinkan akses dashboard/kamera dari perangkat lain (butuh TLS)?" n; then
   set_kv DASHBOARD_HOST "0.0.0.0"
   set_kv CAMERA_HOST "0.0.0.0"
+  ask CAMERA_USER "Username kamera" "camera"
   ask_secret CAMERA_PASSWORD "Password kamera"
   cert="$(get DASHBOARD_TLS_CERT)"; key="$(get DASHBOARD_TLS_KEY)"
   if [ -z "$cert" ] || [ ! -f "$cert" ]; then

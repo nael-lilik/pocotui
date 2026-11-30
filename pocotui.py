@@ -40,6 +40,7 @@ import stat
 import struct
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 import urllib.parse
@@ -699,6 +700,7 @@ DEFAULTS = dict(
     wifi_lock_bssid=True, idle_hotspot_timeout=1800, low_battery_shutdown=True,
     cpu_profile="balanced", auto_eco_battery=True,
     captive_portal=False,
+    camera_user="", camera_password="",  # kosong = pakai CAMERA_USER/CAMERA_PASSWORD di .env
 )
 
 
@@ -3357,6 +3359,164 @@ def suricata_menu(app):
         return items
     return MenuScreen("Suricata", build)
 
+# ----------------------------------------------------------------------------
+# Inbox SMS (ModemManager)
+# ----------------------------------------------------------------------------
+SMS_KEY_RE = re.compile(r"^\s*([a-z0-9][\w.\-\[\]]*)\s*:\s?(.*)$")
+
+
+def parse_mmcli_kv(output):
+    """Parse `mmcli -K`. Baris tanpa `kunci :` adalah lanjutan nilai sebelumnya (teks SMS multi-baris)."""
+    data, last = {}, None
+    for line in (output or "").splitlines():
+        match = SMS_KEY_RE.match(line)
+        if match and "." in match.group(1):
+            last = match.group(1)
+            value = match.group(2).strip()
+            data[last] = "" if value == "--" else value
+        elif last:
+            data[last] += "\n" + line.strip()
+    return data
+
+
+def sms_list_paths():
+    rc, out = sh(["mmcli", "-m", "any", "--messaging-list-sms", "-K"], timeout=8)
+    if rc:
+        raise RuntimeError(out[-160:] or "ModemManager tidak menjawab")
+    return [value for key, value in parse_mmcli_kv(out).items()
+            if key.startswith("modem.messaging.sms.value") and value.startswith("/")]
+
+
+def sms_read(path):
+    rc, out = sh(["mmcli", "-s", path, "-K"], timeout=6)
+    if rc:
+        return None
+    kv = parse_mmcli_kv(out)
+    return {
+        "path": path,
+        "id": path.rsplit("/", 1)[-1],
+        "number": kv.get("sms.content.number") or "(tanpa nomor)",
+        "text": kv.get("sms.content.text") or "",
+        "timestamp": kv.get("sms.properties.timestamp") or "",
+        "state": kv.get("sms.properties.state") or "",
+        "type": kv.get("sms.properties.pdu-type") or "",
+    }
+
+
+DEMO_SMS = [
+    {"path": "/demo/SMS/2", "id": "2", "number": "TELKOMSEL", "state": "received", "type": "deliver",
+     "timestamp": "2026-11-30T09:12:00+07:00", "text": "Sisa kuota internet Anda 1,2 GB berlaku s.d. 05/12."},
+    {"path": "/demo/SMS/1", "id": "1", "number": "+6281234567890", "state": "received", "type": "deliver",
+     "timestamp": "2026-11-29T20:45:10+07:00", "text": "Hotspot sudah nyala? Aku mau sambung laptop."},
+]
+
+
+def fetch_sms_inbox(app):
+    """Dipanggil di thread latar (request_cached_data): mmcli bisa lambat."""
+    if app.demo:
+        return 0, [m for m in DEMO_SMS if m["id"] not in getattr(app, "_sms_demo_deleted", set())]
+    messages = [m for m in (sms_read(path) for path in sms_list_paths()) if m]
+    # Inbox: hanya pesan masuk; urut terbaru dulu (timestamp ISO 8601 bisa diurutkan sebagai teks).
+    messages = [m for m in messages if m["type"] != "submit" and m["state"] != "sent"]
+    messages.sort(key=lambda m: (m["timestamp"], int(m["id"]) if m["id"].isdigit() else 0), reverse=True)
+    return 0, messages
+
+
+def sms_key(message):
+    return "%s|%s|%s" % (message["number"], message["timestamp"], message["text"][:40])
+
+
+def sms_seen_path(app):
+    # Di samping config.json (bukan /run): status "sudah dibaca" bertahan setelah reboot.
+    return os.path.join(os.path.dirname(app.cfg.path), "sms_seen.json")
+
+
+def sms_seen(app):
+    if not hasattr(app, "_sms_seen"):
+        try:
+            with open(sms_seen_path(app)) as f:
+                app._sms_seen = set(json.load(f))
+        except (OSError, ValueError, TypeError):
+            app._sms_seen = set()
+    return app._sms_seen
+
+
+def sms_mark_seen(app, message):
+    seen = sms_seen(app)
+    if sms_key(message) in seen:
+        return
+    seen.add(sms_key(message))
+    try:
+        os.makedirs(os.path.dirname(sms_seen_path(app)), exist_ok=True)
+        write_private(sms_seen_path(app), json.dumps(sorted(seen)[-500:]))
+    except OSError:
+        pass
+
+
+def sms_unread_count(app):
+    cache = request_cached_data(app, "_sms_cache", lambda: fetch_sms_inbox(app), max_age=60)
+    if not cache or cache[1] != 0:
+        return None
+    seen = sms_seen(app)
+    return sum(1 for m in cache[2] if sms_key(m) not in seen)
+
+
+def sms_time(timestamp):
+    # "2026-11-30T09:12:00+07:00" -> "30/11 09:12"
+    match = re.match(r"\d{4}-(\d{2})-(\d{2})T(\d{2}:\d{2})", timestamp or "")
+    return "%s/%s %s" % (match.group(2), match.group(1), match.group(3)) if match else (timestamp or "")[:16]
+
+
+def sms_view(app, message):
+    sms_mark_seen(app, message)
+    width = max(20, app.size()[1] - 4)
+    lines = ["Dari  : %s" % message["number"], "Waktu : %s" % sms_time(message["timestamp"]), ""]
+    for paragraph in (message["text"] or "(pesan kosong)").splitlines() or [""]:
+        lines += textwrap.wrap(paragraph, width) or [""]
+
+    def delete(a):
+        def fn():
+            if a.demo:
+                a._sms_demo_deleted = getattr(a, "_sms_demo_deleted", set()) | {message["id"]}
+                return
+            rc, out = sh(["mmcli", "-m", "any", "--messaging-delete-sms=%s" % message["path"]], timeout=8)
+            if rc:
+                raise RuntimeError(out[-120:] or "gagal menghapus SMS")
+
+        def done(_):
+            a._sms_cache = None          # muat ulang daftar
+            a.toast("SMS dihapus", "good")
+
+        a.pop()                          # tutup tampilan pesan
+        a.job("Menghapus SMS", fn, then=done)
+
+    app.push(TextView("SMS", lines, ok_label="Hapus",
+                      on_ok=lambda a: confirm(a, "Hapus SMS ini dari modem?", lambda: delete(a))))
+
+
+def sms_menu(app):
+    def build(a):
+        cache = request_cached_data(a, "_sms_cache", lambda: fetch_sms_inbox(a), max_age=15)
+        items = [Item("Muat ulang", lambda a: setattr(a, "_sms_cache", None), value="")]
+        if cache is None:
+            return items + [Item("Membaca SMS dari modem...", lambda a: None, enabled=False)]
+        if cache[1] != 0:
+            return items + [Item("Gagal membaca SMS", lambda a: None, enabled=False),
+                            Item(str(cache[2])[:60], lambda a: None, enabled=False)]
+        messages = cache[2]
+        if not messages:
+            return items + [Item("(inbox kosong)", lambda a: None, enabled=False)]
+        seen = sms_seen(a)
+        for message in messages:
+            new = sms_key(message) not in seen
+            preview = " ".join(message["text"].split())[:28]
+            items.append(Item(("* " if new else "  ") + message["number"][:18],
+                              lambda a, m=message: sms_view(a, m),
+                              value="%s %s" % (sms_time(message["timestamp"]), preview)))
+        return items
+    return MenuScreen("Inbox SMS", build)
+
+
 def lte_menu(app):
     def lte_info(a):
         cache = request_cached_data(a, "_lte_cache", fetch_lte_data)
@@ -3550,6 +3710,29 @@ def dashboard_menu(app):
     return MenuScreen("Web Dashboard", build)
 
 
+def camera_credentials(app):
+    """User/password webcam: pengaturan TUI (config.json) menimpa .env."""
+    user = app.cfg["camera_user"] or os.environ.get("CAMERA_USER", "").strip() or "camera"
+    password = app.cfg["camera_password"] or os.environ.get("CAMERA_PASSWORD", "")
+    return user, password
+
+
+def val_camera_user(t):
+    if not t:
+        return None                       # kosong = kembali ke .env / "camera"
+    if ":" in t or not re.fullmatch(r"[A-Za-z0-9._@-]{1,32}", t):
+        return "Username 1-32 karakter: huruf, angka, . _ @ - (tanpa ':')"
+    return None
+
+
+def val_camera_password(t):
+    if not t:
+        return None                       # kosong = kembali ke .env
+    if len(t) < 8 or any(ord(ch) < 33 or ord(ch) > 126 for ch in t):
+        return "Password minimal 8 karakter ASCII tanpa spasi"
+    return None
+
+
 def camera_menu(app):
     pid_path = os.path.join(RUN, "camera.pid")
     host = os.environ.get("CAMERA_HOST", "127.0.0.1")
@@ -3573,10 +3756,10 @@ def camera_menu(app):
         except ValueError:
             local_only = host.lower() == "localhost"
         if not local_only and not (
-                os.environ.get("CAMERA_PASSWORD")
+                camera_credentials(a)[1]
                 and os.environ.get("CAMERA_TLS_CERT")
                 and os.environ.get("CAMERA_TLS_KEY")):
-            a.toast("Akses kamera jaringan perlu password dan TLS di .env", "bad", 8)
+            a.toast("Akses kamera jaringan perlu password (menu ini) dan TLS di .env", "bad", 8)
             return
         if not which("ffmpeg"):
             a.toast("ffmpeg tidak ditemukan; pasang ffmpeg untuk kamera", "bad", 8)
@@ -3586,6 +3769,7 @@ def camera_menu(app):
         def launch():
             env = os.environ.copy()
             env["CAMERA_PID_FILE"] = pid_path
+            env["CAMERA_USER"], env["CAMERA_PASSWORD"] = camera_credentials(a)
             with open(os.path.join(RUN, "camera.log"), "a", encoding="utf-8") as log_file:
                 process = subprocess.Popen(
                     [sys.executable, script], stdin=subprocess.DEVNULL,
@@ -3613,6 +3797,31 @@ def camera_menu(app):
         else:
             a.toast("Camera stream dihentikan", "good")
 
+    def apply_credentials(a):
+        # Server yang sedang jalan memakai kredensial lama: mulai ulang agar langsung berlaku.
+        if camera_pid():
+            stop(a)
+            for _ in range(30):              # tunggu proses lama benar-benar berhenti
+                if not camera_pid():
+                    break
+                time.sleep(0.1)
+            start(a)
+        else:
+            a.toast("Kredensial webcam disimpan", "good")
+
+    def set_credential(a, key, title, validate, note):
+        def done(value):
+            a.cfg[key] = value
+            a.cfg.save()
+            apply_credentials(a)
+        current = a.cfg[key] if key == "camera_user" else ""
+        a.push(EditScreen(title, current, done, validate, 32 if key == "camera_user" else 63, note))
+
+    def password_label(a):
+        if a.cfg["camera_password"]:
+            return "diatur (TUI)"
+        return "dari .env" if os.environ.get("CAMERA_PASSWORD") else "BELUM ADA"
+
     def build(a):
         running = bool(camera_pid())
         display_host = host if host in ("127.0.0.1", "::1", "localhost") else "<IP-perangkat>"
@@ -3628,6 +3837,18 @@ def camera_menu(app):
             items.append(Item("Jalankan camera stream", start, value=""))
         items.append(Item("Alamat viewer", lambda a: None,
                           value=lambda a: "%s://%s:%s" % (scheme, display_host, port)))
+        items.append(Item("Username viewer", lambda a: set_credential(
+            a, "camera_user", "Username webcam", val_camera_user, "Kosong = pakai .env / 'camera'"),
+            value=lambda a: camera_credentials(a)[0]))
+        items.append(Item("Password viewer", lambda a: set_credential(
+            a, "camera_password", "Password webcam", val_camera_password,
+            "Min. 8 karakter. Kosong = pakai CAMERA_PASSWORD di .env"),
+            value=password_label))
+        if a.cfg["camera_password"] or a.cfg["camera_user"]:
+            items.append(Item("Hapus kredensial TUI (pakai .env)", lambda a: confirm(
+                a, "Kembali ke user/password dari .env?",
+                lambda: (a.cfg.__setitem__("camera_user", ""), a.cfg.__setitem__("camera_password", ""),
+                         a.cfg.save(), apply_credentials(a))), value=""))
         items.append(Item("Info kamera", lambda a: a.push(TextView(
             "Webcam / CCTV portabel",
             ["", "  Video MJPEG on-demand; tidak merekam otomatis.",
@@ -3635,6 +3856,7 @@ def camera_menu(app):
              "  Hanya satu viewer aktif; ffmpeg berhenti saat viewer tutup.",
              "  Kamera memakai baterai dan dapat menjadi panas.",
              "  Kamera V4L2 dan ffmpeg harus tersedia.",
+             "  Login viewer: username %s + password." % camera_credentials(a)[0],
              "  Akses non-localhost wajib password + HTTPS.",
              "  Log: %s" % os.path.join(RUN, "camera.log")]))))
         return items
@@ -3654,10 +3876,16 @@ def services_menu(app):
         Item("Snort", lambda a: a.push(snort_menu(a))),
         Item("Suricata", lambda a: a.push(suricata_menu(a))),
         Item("LTE", lambda a: a.push(lte_menu(a))),
+        Item("Inbox SMS", lambda a: a.push(sms_menu(a))),
         Item("GPS", lambda a: a.push(gps_menu(a))),
         Item("Web dashboard", lambda a: a.push(dashboard_menu(a))),
         Item("Webcam / CCTV", lambda a: a.push(camera_menu(a))),
     ])
+
+
+def sms_value(app):
+    unread = sms_unread_count(app)
+    return "%d baru" % unread if unread else ""
 
 
 def main_menu(app):
@@ -3666,6 +3894,7 @@ def main_menu(app):
         return [
             Item("Hotspot", lambda a: a.push(hotspot_menu(a)), value=lambda a: {"on": "AKTIF", "off": "mati", "error": "ERROR"}.get(a.hs.state, "...")),
             Item("Klien", lambda a: a.push(clients_menu(a)), value=lambda a: "%d terhubung" % n),
+            Item("Inbox SMS", lambda a: a.push(sms_menu(a)), value=sms_value),
             Item("Jaringan", lambda a: a.push(network_menu(a))),
             Item("Pengaturan", lambda a: a.push(settings_menu(a))),
             Item("Monitoring & layanan", lambda a: a.push(services_menu(a))),

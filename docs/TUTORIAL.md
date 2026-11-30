@@ -112,6 +112,17 @@ Satu radio WiFi dipakai bersama: saat tersambung ke WiFi lain, hotspot mengikuti
   Menu > Klien.
 - **Hemat baterai**: AP mati otomatis setelah 30 menit tanpa klien (Menu > Sistem untuk mengubah).
 
+### Membaca SMS
+
+Pesan dari operator (sisa kuota, kode OTP, dsb.) bisa dibaca langsung di HP:
+
+1. Menu > **Inbox SMS**. Angka "N baru" di samping menu menunjukkan pesan yang belum dibuka.
+2. Pesan terbaru ada di atas; tanda `*` berarti belum dibaca. Tekan POWER untuk membuka.
+3. Di tampilan pesan, VOL+/VOL− menggulir; POWER lalu **YA, lanjutkan** menghapus pesan dari modem;
+   tahan POWER untuk kembali.
+
+Inbox dibaca dari ModemManager (`mmcli`), jadi modem harus terdeteksi (`mmcli -L`).
+
 ## 6. Dashboard web dari laptop/HP lain
 
 Jika di wizard Anda menjawab `y` untuk akses dari perangkat lain:
@@ -125,6 +136,17 @@ Jika di wizard Anda menjawab `y` untuk akses dari perangkat lain:
 
 Belum mengaktifkannya? Jalankan lagi `sudo ./setup.sh`, jawab `y` pada akses dari perangkat lain, lalu
 `sudo rc-service pocotui-dashboard restart` (atau `systemctl restart pocotui-dashboard`).
+
+### Webcam dengan username dan password
+
+1. Menu > **Monitoring & layanan > Webcam / CCTV**.
+2. **Username viewer**: ketik username (huruf, angka, `. _ @ -`), lalu `[SIMPAN]`.
+3. **Password viewer**: ketik minimal 8 karakter, lalu `[SIMPAN]`. Jika server kamera sedang jalan, server
+   dimulai ulang otomatis dengan login baru.
+4. Buka alamat viewer di browser; browser meminta username dan password tersebut.
+
+Untuk akses dari perangkat lain, `CAMERA_HOST=0.0.0.0` dan sertifikat TLS juga diperlukan (wizard
+`setup.sh` bisa menyiapkannya). **Hapus kredensial TUI** kembali memakai nilai di `.env`.
 
 ## 7. Mode kiosk di layar HP
 
