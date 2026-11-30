@@ -426,8 +426,10 @@ SESSION_FILE = os.environ.get("DASHBOARD_SESSION_FILE") or os.path.join(
 
 @st.cache_resource
 def _memory_sessions():
-    # Salinan di memori proses: login tetap jalan walau file sesi tidak bisa ditulis.
-    return {}
+    # Cadangan di memori, hanya dipakai bila file sesi tidak bisa ditulis. Bila file bisa
+    # ditulis, file adalah satu-satunya sumber: sesi yang dicabut di file (dihapus manual,
+    # "keluar dari semua perangkat" di proses lain) tidak dihidupkan lagi dari memori.
+    return {"sessions": {}, "file_failed": False}
 
 
 def _hash(token):
@@ -435,31 +437,33 @@ def _hash(token):
 
 
 def _load_sessions():
-    data = {}
-    try:
-        with open(SESSION_FILE) as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        pass
-    if not isinstance(data, dict):
-        data = {}
-    data.update(_memory_sessions())
+    memory = _memory_sessions()
+    if memory["file_failed"]:
+        data = dict(memory["sessions"])
+    else:
+        try:
+            with open(SESSION_FILE) as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
     now = time.time()
     return {k: v for k, v in data.items() if isinstance(v, (int, float)) and v > now}
 
 
 def _save_sessions(sessions):
     memory = _memory_sessions()
-    memory.clear()
-    memory.update(sessions)
+    memory["sessions"] = dict(sessions)
     tmp = SESSION_FILE + ".tmp"
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             json.dump(sessions, f)
         os.replace(tmp, SESSION_FILE)
+        memory["file_failed"] = False
     except OSError:
-        pass
+        memory["file_failed"] = True
 
 
 def _new_session():

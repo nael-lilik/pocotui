@@ -369,7 +369,7 @@ pre { max-height:430px; overflow:auto; padding:15px; border:1px solid var(--line
     [["Status",location.fix?"Fix valid":"Menunggu fix"],["Latitude",location.latitude],["Longitude",location.longitude],["Altitude",location.altitude_m==null?null:`${location.altitude_m} m`],["Satellites",location.satellites],["HDOP",location.hdop],["Kecepatan",location.speed_kmh==null?null:`${location.speed_kmh} km/j`],["Waktu",timeLabel(record.timestamp)]].forEach(([k,v])=>addRow(rows,k,v));
     $("gpsRaw").textContent=record.raw_gps_data||gps.reason||"Belum ada data GPS tersimpan.";
   }
-  function renderSystem(system, hostname, power) {
+  function renderSystem(system, hostname, power, record) {
     const battery=system.battery||{},cpu=system.cpu_percent,memory=system.memory_percent;
     setText("batteryValue",battery.percent==null?"—":`${battery.percent}%`);setText("batteryFoot",`${battery.status||"unknown"}${battery.charging?" · charger terpasang":""}`);
     meter("batteryBar",battery.percent);$("batteryCard").className=`card metric span-4 ${battery.percent!=null&&battery.percent<=15?"bad-meter":""}`;
@@ -380,10 +380,11 @@ pre { max-height:430px; overflow:auto; padding:15px; border:1px solid var(--line
     setText("deviceName",hostname);setText("platformInfo",`${system.platform||"Linux"}\n${hostname}\nServer time: ${timeLabel(Date.now())}`);
     const rows=$("systemRows");rows.replaceChildren();
     [["CPU",cpu==null?null:`${cpu}%`],["Profil CPU",power.profile.toUpperCase()],["Eco otomatis",power.automatic_eco?"aktif":"mati"],["RAM",system.memory_used==null?null:`${formatBytes(system.memory_used)} / ${formatBytes(system.memory_total)}`],["Disk",system.disk_percent==null?null:`${system.disk_percent}%`],["Suhu",system.temperature_c==null?null:`${system.temperature_c} °C`],["Baterai",battery.percent==null?null:`${battery.percent}% · ${battery.status}`],["Uptime",duration(system.uptime_seconds)],["Load",system.load.map(v=>Number(v).toFixed(2)).join(" / ")]].forEach(([k,v])=>addRow(rows,k,v));
-    history.cpu.push(cpu||0);history.memory.push(memory||0);trimHistory();
+    if(record){history.cpu.push(cpu||0);history.memory.push(memory||0);trimHistory();}
     drawChart("resourceChart",[{values:history.cpu},{values:history.memory} ],["#51e0d0","#63a8ff"]);
   }
-  function render(data) {
+  // record=false: hanya gambar ulang (resize/ganti halaman) tanpa menambah sampel riwayat.
+  function render(data, record=true) {
     latest=data;
     const {hotspot,system,network,lte,gps,services,power,firewall}=data;
     const active=hotspot.active;
@@ -394,14 +395,16 @@ pre { max-height:430px; overflow:auto; padding:15px; border:1px solid var(--line
     setText("heroSsid",hotspot.ssid);setText("heroGateway",hotspot.gateway);setText("heroUpstream",network.active_interface||"—");
     setText("heroClients",`${hotspot.client_count} / ${hotspot.max_clients}`);
     setText("powerProfile",power.profile.toUpperCase()+(power.automatic_eco&&power.profile==="eco"?" · AUTO":""));
-    renderSystem(system,data.hostname,power);renderClients(hotspot.clients||[],hotspot);renderNetwork(network,lte);
+    renderSystem(system,data.hostname,power,record);renderClients(hotspot.clients||[],hotspot);renderNetwork(network,lte);
     renderGps(gps);renderServices(services,hotspot,firewall);
     const selected=network.counters[network.active_interface]||{};
     const now=data.timestamp,previous=history.previousNetwork;
+    if(record&&!(previous&&previous.timestamp===now)){
     const elapsed=previous?Math.max(.5,now-previous.timestamp):0;
     history.rx.push(previous?Math.max(0,(selected.rx_bytes-previous.rx)/elapsed):0);
     history.tx.push(previous?Math.max(0,(selected.tx_bytes-previous.tx)/elapsed):0);
     history.previousNetwork={timestamp:now,rx:selected.rx_bytes||0,tx:selected.tx_bytes||0};trimHistory();
+    }
     drawChart("trafficChart",[{values:history.rx},{values:history.tx}],["#51e0d0","#63a8ff"]);
     drawChart("interfaceChart",[{values:history.rx},{values:history.tx}],["#51e0d0","#63a8ff"]);
     renderPowerPolicies(power);
@@ -429,8 +432,8 @@ pre { max-height:430px; overflow:auto; padding:15px; border:1px solid var(--line
   function toast(message){const el=$("toast");el.textContent=message;el.classList.add("show");setTimeout(()=>el.classList.remove("show"),3500);}
   document.querySelectorAll(".nav button").forEach(button=>button.addEventListener("click",()=>selectPage(button.dataset.page)));
   document.querySelectorAll("[data-open]").forEach(button=>button.addEventListener("click",()=>selectPage(button.dataset.open)));
-  function selectPage(name){document.querySelectorAll(".nav button").forEach(b=>b.classList.toggle("active",b.dataset.page===name));document.querySelectorAll(".page").forEach(p=>p.classList.toggle("active",p.id===`page-${name}`));if(latest)requestAnimationFrame(()=>refresh());}
-  window.addEventListener("resize",()=>{if(latest)render(latest);});
+  function selectPage(name){document.querySelectorAll(".nav button").forEach(b=>b.classList.toggle("active",b.dataset.page===name));document.querySelectorAll(".page").forEach(p=>p.classList.toggle("active",p.id===`page-${name}`));if(latest)requestAnimationFrame(()=>render(latest,false));}
+  window.addEventListener("resize",()=>{if(latest)render(latest,false);});
   refresh();setInterval(refresh,5000);
 })();
 </script>
