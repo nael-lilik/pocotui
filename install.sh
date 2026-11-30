@@ -8,13 +8,14 @@
 #   ./install.sh --no-packages    lewati pemasangan paket (hanya salin file)
 #   ./install.sh --auto-update    periksa Git tiap jam & perbarui otomatis (update.sh)
 #   ./install.sh --no-auto-update matikan auto-update
+#   ./install.sh --kiosk          + paket mode kiosk (cage + chromium) untuk dashboard layar penuh
 #
 # Variabel: PREFIX=/usr/local (lokasi pasang)
 set -e
 
 PREFIX="${PREFIX:-/usr/local}"
 DIR="$(cd "$(dirname "$0")" && pwd)"
-AUTOSTART=0; UNINSTALL=0; UPDATE=0; PACKAGES=1; AUTOUPDATE=""
+AUTOSTART=0; UNINSTALL=0; UPDATE=0; PACKAGES=1; AUTOUPDATE=""; KIOSK=0
 for a in "$@"; do
   case "$a" in
     --autostart) AUTOSTART=1 ;;
@@ -23,7 +24,8 @@ for a in "$@"; do
     --no-packages) PACKAGES=0 ;;
     --auto-update) AUTOUPDATE=1 ;;
     --no-auto-update) AUTOUPDATE=0 ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    --kiosk) KIOSK=1 ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
     *) echo "Opsi tidak dikenal: $a"; exit 1 ;;
   esac
 done
@@ -60,6 +62,7 @@ if [ "$UNINSTALL" = 1 ]; then
     "$PREFIX/bin/dashboard_streamlit.py" "$PREFIX/bin/dashboard.html" \
     "$PREFIX/bin/pocotui-dashboard" "$PREFIX/bin/pocotui_dashboard.py" \
     "$PREFIX/bin/camera_stream.py" "$PREFIX/bin/captive_portal.py" "$PREFIX/bin/telegram-bot" \
+    "$PREFIX/bin/kiosk.py" "$PREFIX/bin/pocotui-kiosk" \
     "$PREFIX/bin/pocotui_env.py"
   rm -f /root/.pocotui_dashboard_sessions.json
   if [ -f "$DASHBOARD_UNIT" ]; then
@@ -112,6 +115,18 @@ else
   echo "[1/3] Lewati paket (--no-packages)"
 fi
 
+if [ "$KIOSK" = 1 ]; then
+  echo "[*] Memasang paket mode kiosk (cage + chromium; bisa ratusan MB)"
+  if command -v apk >/dev/null 2>&1; then
+    for p in cage chromium font-noto; do
+      apk add --no-cache "$p" >/dev/null 2>&1 && echo "    + $p" || echo "    ! lewati $p (tidak ada/gagal)"
+    done
+  elif command -v apt-get >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cage chromium fonts-noto-core >/dev/null \
+      && echo "    + cage chromium" || echo "    ! gagal memasang paket kiosk"
+  fi
+fi
+
 # ---------------------------------------------------------------- berkas
 echo "[2/3] Memasang program ke $PREFIX/bin"
 mkdir -p "$PREFIX/bin" /etc/pocotui
@@ -121,6 +136,8 @@ install -m 755 "$DIR/pocotui.py" "$PREFIX/bin/pocotui"
 install -m 644 "$DIR/pocotui.py" "$PREFIX/bin/pocotui.py"
 install -m 644 "$DIR/pocotui_env.py" "$PREFIX/bin/pocotui_env.py"
 install -m 644 "$DIR/captive_portal.py" "$PREFIX/bin/captive_portal.py"
+install -m 644 "$DIR/kiosk.py" "$PREFIX/bin/kiosk.py"
+install -m 755 "$DIR/kiosk.py" "$PREFIX/bin/pocotui-kiosk"
 install -m 644 "$DIR/camera_stream.py" "$PREFIX/bin/camera_stream.py"
 install -m 644 "$DIR/serve_dashboard.py" "$PREFIX/bin/serve_dashboard.py"
 install -m 644 "$DIR/dashboard_streamlit.py" "$PREFIX/bin/dashboard_streamlit.py"

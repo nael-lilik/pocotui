@@ -3855,6 +3855,24 @@ def system_menu(app):
     def quit_keep(a):
         a.running = False
 
+    def kiosk(a):
+        if a.demo:
+            a.toast("(demo) mode kiosk tidak dijalankan", "info")
+            return
+        try:
+            import kiosk as kiosk_mod
+            missing = kiosk_mod.missing_requirements()
+        except Exception as error:  # noqa
+            missing = [str(error)]
+        if missing:
+            a.toast("Kiosk butuh: %s" % ", ".join(missing), "bad", 8)
+            return
+
+        def go():
+            a.kiosk_requested = True      # main() beralih ke kiosk.py setelah curses ditutup
+            a.running = False
+        confirm(a, "Tampilkan dashboard layar penuh? (tahan POWER 3 dtk untuk kembali)", go)
+
     def reset(a):
         a.cfg.reset()
         a.init_colors()
@@ -3871,6 +3889,7 @@ def system_menu(app):
         Item("Eco otomatis saat baterai <=20%", lambda a: toggle(a, "auto_eco_battery", False),
              value=lambda a: "ON" if a.cfg["auto_eco_battery"] else "OFF"),
         Item("Info perangkat", device_info),
+        Item("Mode kiosk (dashboard layar penuh)", kiosk),
         Item("Keluar TUI (hotspot tetap jalan)", quit_keep),
         Item("Matikan hotspot lalu keluar", lambda a: confirm(a, "Matikan hotspot & keluar?", lambda: quit_all(a))),
         Item("Reboot", lambda a: confirm(a, "Reboot perangkat?", power("reboot", "reboot")), danger=True),
@@ -3909,6 +3928,7 @@ class App:
         self.busy = None
         self.running = True
         self.stop_on_exit = False
+        self.kiosk_requested = False
         self.logbuf = collections.deque(maxlen=300)
         self.display = Display(self.demo)
         self.hs = Hotspot(self)
@@ -4508,6 +4528,12 @@ def main():
         pass
     finally:
         app.shutdown()
+    if app.kiosk_requested:
+        # Ganti proses ini dengan kiosk di terminal yang sama; kiosk kembali ke TUI saat
+        # POWER ditahan. Hotspot tetap berjalan dan diadopsi lagi oleh TUI.
+        os.environ["POCOTUI_ARGV"] = json.dumps([os.path.abspath(sys.argv[0])] + sys.argv[1:])
+        script = script_path("kiosk.py")
+        os.execv(sys.executable, [sys.executable, script])
     if app.hs.state == "on" and not app.stop_on_exit:
         print("POCO-TUI selesai. Hotspot masih berjalan (jalankan lagi untuk mengontrol).")
 
