@@ -42,7 +42,9 @@ if [ "$UNINSTALL" = 1 ]; then
   rm -f "$PREFIX/bin/pocotui.py" "$PREFIX/bin/serve_dashboard.py" \
     "$PREFIX/bin/dashboard_streamlit.py" "$PREFIX/bin/dashboard.html" \
     "$PREFIX/bin/pocotui-dashboard" "$PREFIX/bin/pocotui_dashboard.py" \
-    "$PREFIX/bin/camera_stream.py" "$PREFIX/bin/captive_portal.py" "$PREFIX/bin/telegram-bot"
+    "$PREFIX/bin/camera_stream.py" "$PREFIX/bin/captive_portal.py" "$PREFIX/bin/telegram-bot" \
+    "$PREFIX/bin/pocotui_env.py"
+  rm -f /root/.pocotui_dashboard_sessions.json
   if [ -f "$DASHBOARD_UNIT" ]; then
     systemctl disable --now pocotui-dashboard.service 2>/dev/null || true
     rm -f "$DASHBOARD_UNIT"; systemctl daemon-reload 2>/dev/null || true
@@ -58,6 +60,8 @@ if [ "$UNINSTALL" = 1 ]; then
   fi
   if [ -f "$INITTAB.pocotui.bak" ]; then
     cp "$INITTAB.pocotui.bak" "$INITTAB" && rm -f "$INITTAB.pocotui.bak"
+    kill -HUP 1 2>/dev/null || true
+    pkill -f "$PREFIX/bin/pocotui-tty" 2>/dev/null || true
     echo "    inittab dipulihkan"
   fi
   echo "    (konfigurasi di /etc/pocotui dibiarkan; hapus manual bila perlu)"
@@ -94,6 +98,8 @@ fi
 # ---------------------------------------------------------------- berkas
 echo "[2/3] Memasang program ke $PREFIX/bin"
 mkdir -p "$PREFIX/bin" /etc/pocotui
+chmod 700 /etc/pocotui
+[ -f /etc/pocotui/.env ] && chmod 600 /etc/pocotui/.env
 install -m 755 "$DIR/pocotui.py" "$PREFIX/bin/pocotui"
 install -m 644 "$DIR/pocotui.py" "$PREFIX/bin/pocotui.py"
 install -m 644 "$DIR/pocotui_env.py" "$PREFIX/bin/pocotui_env.py"
@@ -122,7 +128,7 @@ chmod 755 "$PREFIX/bin/pocotui-tty"
 # --------------------------------------------------------- dashboard service
 echo "[3/4] Memeriksa web dashboard"
 if command -v streamlit >/dev/null 2>&1; then
-  if [ -d /run/systemd/system ] || command -v systemctl >/dev/null 2>&1 && [ ! -f "$INITTAB" ]; then
+  if [ -d /run/systemd/system ] || { command -v systemctl >/dev/null 2>&1 && [ ! -f "$INITTAB" ]; }; then
     if [ "$UPDATE" = 1 ] && [ ! -f "$DASHBOARD_UNIT" ]; then
       echo "    ! dashboard belum terpasang sebagai service; tidak mengaktifkannya saat update"
     else
@@ -201,7 +207,7 @@ fi
 # ---------------------------------------------------------------- autostart
 echo "[4/4] Autostart POCO-TUI terminal"
 if [ "$AUTOSTART" = 1 ]; then
-  if [ -d /run/systemd/system ] || command -v systemctl >/dev/null 2>&1 && [ ! -f "$INITTAB" ]; then
+  if [ -d /run/systemd/system ] || { command -v systemctl >/dev/null 2>&1 && [ ! -f "$INITTAB" ]; }; then
     cat > "$UNIT" <<EOF
 [Unit]
 Description=POCO-TUI hotspot gateway dashboard

@@ -55,6 +55,20 @@ menghapusnya dari versi terbaru tidak menghapusnya dari riwayat Git.
 
 ## Pasang
 
+Cara termudah adalah wizard setup. Wizard menanyakan pengaturan penting, menulis `/etc/pocotui/.env`
+(mode 600), membuat sertifikat TLS self-signed jika akses jarak jauh diaktifkan, membuat password acak
+untuk isian yang dikosongkan, lalu menjalankan `install.sh`:
+
+```sh
+sudo ./setup.sh                   # wizard interaktif + install
+sudo ./setup.sh -- --autostart    # argumen setelah -- diteruskan ke install.sh
+sudo ./setup.sh --env-only        # hanya tulis .env
+sudo ./setup.sh --yes             # non-interaktif, pakai nilai yang ada/default
+```
+
+Menjalankan ulang wizard aman: nilai lama menjadi default dan `.env` lama dicadangkan.
+Atau pasang manual:
+
 ```sh
 sudo ./install.sh                 # paket + program
 sudo ./install.sh --update        # perbarui program dari source lokal; paket dan konfigurasi dipertahankan
@@ -295,7 +309,8 @@ Situs HTTPS tidak bisa dialihkan; buka situs `http://` jika halaman login tidak 
 
 Login dashboard memakai token sesi acak di URL (`?auth=`). Token berlaku 30 hari, disimpan di server
 sebagai hash di `DASHBOARD_SESSION_FILE` (default `~/.pocotui_dashboard_sessions.json`), dan dicabut
-lewat tombol **Keluar**. Jangan membagikan URL yang berisi token.
+lewat tombol **Keluar** (atau **Keluar dari semua perangkat** untuk mencabut semua token). Setelah 5
+percobaan password gagal, login dikunci 5 menit. Jangan membagikan URL yang berisi token.
 
 ## Catatan keamanan
 

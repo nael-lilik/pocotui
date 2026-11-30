@@ -6,6 +6,7 @@ import math
 import os
 import secrets
 import ssl
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -372,10 +373,12 @@ def render_dashboard():
         cert_path = os.environ.get("CAMERA_TLS_CERT", "")
         camera_probe_error = None
         try:
-            tls_context = (
-                ssl.create_default_context(cafile=cert_path or None)
-                if camera_scheme == "https" else None
-            )
+            tls_context = None
+            if camera_scheme == "https":
+                tls_context = ssl.create_default_context(cafile=cert_path or None)
+                # Probe lokal ke 127.0.0.1: sertifikat tetap diverifikasi, tetapi nama host
+                # di sertifikat (IP LAN / nama perangkat) tidak akan cocok dengan loopback.
+                tls_context.check_hostname = False
             with urllib.request.urlopen(health_url, timeout=0.5, context=tls_context) as response:
                 health = json.load(response)
                 camera_running = response.status == 200 and isinstance(health, dict) and health.get("ok") is True
@@ -465,6 +468,33 @@ def _end_session(token):
         _save_sessions(sessions)
 
 
+LOGIN_MAX_FAILS = 5
+LOGIN_WINDOW = 300
+LOGIN_LOCK_SECONDS = 300
+
+
+@st.cache_resource
+def _login_guard():
+    # Dibagi semua sesi browser dalam satu proses Streamlit.
+    return {"fails": [], "locked_until": 0.0, "lock": threading.Lock()}
+
+
+def _login_locked():
+    guard = _login_guard()
+    with guard["lock"]:
+        return time.time() < guard["locked_until"]
+
+
+def _login_failed():
+    guard = _login_guard()
+    now = time.time()
+    with guard["lock"]:
+        guard["fails"] = [t for t in guard["fails"] if now - t < LOGIN_WINDOW] + [now]
+        if len(guard["fails"]) >= LOGIN_MAX_FAILS:
+            guard["locked_until"] = now + LOGIN_LOCK_SECONDS
+            guard["fails"] = []
+
+
 def authenticated():
     password = os.environ.get("DASHBOARD_PASSWORD", "")
     if not password:
@@ -486,11 +516,15 @@ def authenticated():
     with st.form("dashboard-login"):
         supplied = st.text_input("Password", type="password")
         submitted = st.form_submit_button("Masuk")
+    if submitted and _login_locked():
+        st.error("Terlalu banyak percobaan gagal. Coba lagi dalam beberapa menit.")
+        return False
     if submitted:
         if hmac.compare_digest(supplied.encode(), password.encode()):
             st.session_state["dashboard_authenticated"] = True
             st.query_params["auth"] = _new_session()
             st.rerun()
+        _login_failed()
         time.sleep(1)
         st.error("Password salah.")
     return False
@@ -499,8 +533,14 @@ def authenticated():
 def logout_button():
     if not os.environ.get("DASHBOARD_PASSWORD"):
         return
-    if st.button("Keluar"):
-        _end_session(st.query_params.get("auth", ""))
+    cols = st.columns([1, 2, 6])
+    logout = cols[0].button("Keluar")
+    logout_all = cols[1].button("Keluar dari semua perangkat")
+    if logout or logout_all:
+        if logout_all:
+            _save_sessions({})
+        else:
+            _end_session(st.query_params.get("auth", ""))
         st.query_params.clear()
         st.session_state.pop("dashboard_authenticated", None)
         st.rerun()

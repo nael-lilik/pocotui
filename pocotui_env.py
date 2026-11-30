@@ -4,6 +4,19 @@ import os
 import shlex
 
 
+def _trusted(path):
+    """.env dari direktori kerja hanya dipakai jika milik kita/root dan tidak bisa ditulis orang lain.
+
+    Mencegah root yang menjalankan program dari direktori bersama (mis. /tmp) memuat
+    .env yang ditanam pengguna lain (mis. POCOTUI_STREAMLIT menunjuk program jahat).
+    """
+    try:
+        st = os.stat(path)
+    except OSError:
+        return True  # tidak ada: biarkan loader melewatinya
+    return st.st_uid in (0, os.geteuid()) and not st.st_mode & 0o022
+
+
 def load_project_env(env_path=None):
     """Load KEY=VALUE pairs from env file(s). Returns path loaded or None."""
     paths = []
@@ -13,12 +26,15 @@ def load_project_env(env_path=None):
     if env_path:
         paths.append(env_path)
     base = os.path.dirname(os.path.abspath(__file__))
+    cwd_env = os.path.join(os.getcwd(), ".env")
     paths.extend([
         os.path.join(base, ".env"),
         "/etc/pocotui/.env",
-        os.path.join(os.getcwd(), ".env"),
+        cwd_env,
     ])
     for path in dict.fromkeys(paths):
+        if path == cwd_env and not _trusted(path):
+            continue
         try:
             with open(path) as env_file:
                 for number, line in enumerate(env_file, 1):
