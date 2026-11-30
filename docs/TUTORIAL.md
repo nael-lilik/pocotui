@@ -152,16 +152,15 @@ Untuk akses dari perangkat lain, `CAMERA_HOST=0.0.0.0` dan sertifikat TLS juga d
 
 Mode kiosk menampilkan dashboard web layar penuh langsung di layar HP, misalnya untuk dipajang.
 
-1. Pasang paketnya sekali (besar, bisa ratusan MB):
-   ```sh
-   sudo ./install.sh --kiosk
-   ```
-2. Di TUI: Menu > **Sistem > Mode kiosk (dashboard layar penuh)**, lalu konfirmasi.
-3. TUI tertutup dan dashboard tampil. Login dilakukan otomatis. Hotspot tetap berjalan.
+1. Di TUI: Menu > **Sistem > Mode kiosk (dashboard layar penuh)**.
+2. Saat pertama kali, TUI menawarkan memasang paket yang dibutuhkan (`cage`, `chromium`, `font-noto`,
+   `seatd`, lalu Streamlit; bisa ratusan MB, butuh internet). Pilih **YA, lanjutkan** dan tunggu sampai
+   selesai. Alternatifnya, pasang dari terminal: `sudo ./install.sh --kiosk`.
+3. Konfirmasi untuk menampilkan dashboard. TUI tertutup dan dashboard tampil. Login dilakukan otomatis.
+   Hotspot tetap berjalan.
 4. **Tahan POWER ±3 detik** untuk kembali ke TUI.
 
-Jika ada paket yang kurang, menu langsung menyebutkannya dan Anda tetap di TUI. Masalah tampilan: lihat
-`/run/pocotui/kiosk.log`.
+Masalah tampilan: lihat `/run/pocotui/kiosk.log`.
 
 ## 8. Captive portal untuk tamu
 

@@ -93,8 +93,32 @@ if [ "$UNINSTALL" = 1 ]; then
 fi
 
 # ---------------------------------------------------------------- paket
+# Pasang paket hanya bila perintahnya belum ada: ensure_dep <perintah|perintah2> <paket-apk> <paket-apt>
+ensure_dep() {
+  for c in $(echo "$1" | tr '|' ' '); do command -v "$c" >/dev/null 2>&1 && return 0; done
+  if command -v apk >/dev/null 2>&1; then
+    apk add --no-cache $2 >/dev/null 2>&1 && echo "    + $2" || echo "    ! gagal memasang $2"
+  elif command -v apt-get >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $3 >/dev/null 2>&1 \
+      && echo "    + $3" || echo "    ! gagal memasang $3"
+  fi
+}
+
 if [ "$UPDATE" = 1 ]; then
-  echo "[1/3] Lewati paket (--update memperbarui program saja)"
+  # Update tidak memperbarui paket yang sudah ada, tetapi memasang dependensi yang baru dibutuhkan
+  # versi ini (dan paket fitur yang sudah dipakai, mis. seatd untuk kiosk yang sudah terpasang).
+  echo "[1/3] Memeriksa dependensi yang belum terpasang"
+  if [ "$PACKAGES" = 1 ]; then
+    ensure_dep hostapd hostapd hostapd
+    ensure_dep dnsmasq dnsmasq dnsmasq
+    ensure_dep iw iw iw
+    ensure_dep "nft|iptables" iptables iptables
+    ensure_dep ffmpeg ffmpeg ffmpeg
+    ensure_dep qrencode libqrencode-tools qrencode
+    if command -v cage >/dev/null 2>&1; then
+      ensure_dep "seatd|seatd-launch" seatd seatd
+    fi
+  fi
 elif [ "$PACKAGES" = 1 ]; then
   echo "[1/3] Memasang paket"
   if command -v apk >/dev/null 2>&1; then

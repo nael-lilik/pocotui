@@ -88,6 +88,12 @@ Program dipasang di `/usr/local/bin` (ubah dengan `PREFIX=`). Perintah yang ters
 `pocotui-tty` (peluncur layar HP dengan font besar), `pocotui-dashboard`, `pocotui-kiosk`, `telegram-bot`,
 dan `pocotui-update` (bila auto-update aktif).
 
+**Dependensi otomatis**: fitur yang paketnya belum ada (mode kiosk, Streamlit untuk dashboard web, FFmpeg
+untuk webcam, `qrencode` untuk kode QR, Snort, Suricata) menawarkan pemasangan otomatis saat dipakai dari TUI,
+dengan konfirmasi dan nama paketnya (butuh internet). `install.sh --update`, termasuk lewat auto-update, juga
+memasang dependensi yang baru dibutuhkan versi terbaru (mis. `seatd` untuk kiosk) tanpa memperbarui paket
+yang sudah ada.
+
 `--update` tidak mengambil perubahan dari Git; jalankan `git pull` dulu, atau pakai auto-update. Jika
 dashboard berjalan, servicenya dimulai ulang. TUI yang sedang berjalan memakai versi baru setelah dibuka
 ulang (hotspot tidak diputus). Bot Telegram yang berjalan manual perlu dimulai ulang.

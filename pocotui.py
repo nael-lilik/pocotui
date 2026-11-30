@@ -2840,7 +2840,7 @@ def show_qr(app):
             return ["", "  qrencode belum terpasang.", "  Pasang:  apk add libqrencode-tools"]
         rc, out = sh(["qrencode", "-t", "ASCII" if c["ascii"] else "UTF8", "-m", "1", payload])
         return ["  Scan dengan kamera HP untuk bergabung:", ""] + out.splitlines() if rc == 0 else ["  qrencode gagal: " + out[-60:]]
-    app.push(TextView("Kode QR WiFi", lines))
+    require_deps(app, "qr", lambda: app.push(TextView("Kode QR WiFi", lines)))
 
 
 def show_conn(app):
@@ -3312,6 +3312,8 @@ def snort_menu(app):
             Item("Status", lambda a: None, value=lambda a: "berjalan" if running else "mati"),
             Item("Config", lambda a: None, value=lambda a: cfg or "tidak ditemukan"),
         ]
+        if not bin_path:
+            items.append(Item("Pasang snort", lambda a: require_deps(a, "snort", lambda: None), value=""))
         if bin_path and cfg:
             if running:
                 items.append(Item("Hentikan snort", lambda a: sh(["pkill", "-x", "snort"]), value=""))
@@ -3348,6 +3350,8 @@ def suricata_menu(app):
             Item("Status", lambda a: None, value=lambda a: "berjalan" if running else "mati"),
             Item("Config", lambda a: None, value=lambda a: cfg or "tidak ditemukan"),
         ]
+        if not bin_path:
+            items.append(Item("Pasang suricata", lambda a: require_deps(a, "suricata", lambda: None), value=""))
         if bin_path and cfg:
             if running:
                 items.append(Item("Hentikan suricata", lambda a: sh(["pkill", "-x", "suricata"]), value=""))
@@ -3631,7 +3635,7 @@ def dashboard_menu(app):
                   then=lambda _: a.toast("Dashboard aktif di port %s" % port, "good"))
             return
         if not which("streamlit"):
-            a.toast("Streamlit tidak ditemukan; pasang dependency dashboard", "bad", 8)
+            require_deps(a, "dashboard", lambda: start(a) if which("streamlit") else None)
             return
         script = script_path("pocotui_dashboard.py")
         log_path = os.path.join(RUN, "dashboard.log")
@@ -3762,7 +3766,7 @@ def camera_menu(app):
             a.toast("Akses kamera jaringan perlu password (menu ini) dan TLS di .env", "bad", 8)
             return
         if not which("ffmpeg"):
-            a.toast("ffmpeg tidak ditemukan; pasang ffmpeg untuk kamera", "bad", 8)
+            require_deps(a, "camera", lambda: start(a) if which("ffmpeg") else None)
             return
         script = script_path("camera_stream.py")
 
@@ -3948,6 +3952,80 @@ def update_menu(app):
         return items
 
     return MenuScreen("Update POCO-TUI", build)
+
+
+# ----------------------------------------------------------------------------
+# Dependensi fitur: dipasang otomatis (dengan konfirmasi) saat fitur dipakai
+# ----------------------------------------------------------------------------
+# cmds: tiap grup cukup salah satu perintah tersedia. apk/apt: nama paket. pip: paket Python.
+DEPENDENCIES = {
+    "kiosk": {"label": "mode kiosk", "size": "bisa ratusan MB",
+              "cmds": [["cage"], ["chromium", "chromium-browser", "firefox", "firefox-esr"],
+                       ["seatd", "seatd-launch"]],
+              "apk": ["cage", "chromium", "font-noto", "seatd"],
+              "apt": ["cage", "chromium", "fonts-noto-core", "seatd"]},
+    "dashboard": {"label": "web dashboard (Streamlit)", "size": "puluhan MB",
+                  "cmds": [["streamlit"]], "apk": ["py3-pip"], "apt": ["python3-pip"],
+                  "pip": ["streamlit"]},
+    "camera": {"label": "webcam", "cmds": [["ffmpeg"]], "apk": ["ffmpeg"], "apt": ["ffmpeg"]},
+    "qr": {"label": "kode QR", "cmds": [["qrencode"]], "apk": ["libqrencode-tools"], "apt": ["qrencode"]},
+    "snort": {"label": "Snort", "cmds": [["snort"]], "apk": ["snort"], "apt": ["snort"]},
+    "suricata": {"label": "Suricata", "cmds": [["suricata"]], "apk": ["suricata"], "apt": ["suricata"]},
+}
+
+
+def missing_deps(name):
+    return [group for group in DEPENDENCIES[name]["cmds"] if not any(which(cmd) for cmd in group)]
+
+
+def package_manager():
+    if which("apk"):
+        return "apk"
+    if which("apt-get"):
+        return "apt"
+    return None
+
+
+def install_deps(name):
+    """Pasang paket sebuah fitur. Dijalankan di thread job (bisa lama)."""
+    dep, manager = DEPENDENCIES[name], package_manager()
+    if os.geteuid() != 0:
+        raise RuntimeError("butuh root untuk memasang paket")
+    if not manager:
+        raise RuntimeError("manajer paket tidak dikenal; pasang manual: %s"
+                           % " ".join(dep.get("apk", [])))
+    if manager == "apk":
+        rc, out = sh(["apk", "add", "--no-cache"] + dep["apk"], timeout=900)
+    else:
+        sh(["apt-get", "update", "-qq"], timeout=300)
+        rc, out = sh(["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "-qq"]
+                     + dep["apt"], timeout=900)
+    if rc:
+        raise RuntimeError("gagal memasang paket: %s" % (out.splitlines()[-1][-100:] if out else rc))
+    if dep.get("pip"):
+        rc, out = sh([sys.executable, "-m", "pip", "install", "--break-system-packages"] + dep["pip"],
+                     timeout=1800)
+        if rc:
+            raise RuntimeError("gagal memasang %s lewat pip: %s"
+                               % (" ".join(dep["pip"]), out.splitlines()[-1][-100:] if out else rc))
+    left = missing_deps(name)
+    if left:
+        raise RuntimeError("masih kurang: %s" % ", ".join("/".join(g) for g in left))
+
+
+def require_deps(app, name, then):
+    """Jalankan then() bila dependensi lengkap; jika belum, tawarkan pemasangan otomatis."""
+    if app.demo or not missing_deps(name):
+        then()
+        return
+    dep = DEPENDENCIES[name]
+    packages = dep.get("apk" if package_manager() != "apt" else "apt", []) + dep.get("pip", [])
+    size = (", %s" % dep["size"]) if dep.get("size") else ""
+
+    def go():
+        app.job("Memasang paket %s" % dep["label"], lambda: install_deps(name),
+                then=lambda _: (app.toast("Paket %s terpasang" % dep["label"], "good"), then()))
+    confirm(app, "Pasang %s untuk %s? (butuh internet%s)" % (" ".join(packages), dep["label"], size), go)
 
 
 def settings_menu(app):
@@ -4207,19 +4285,24 @@ def system_menu(app):
         if a.demo:
             a.toast("(demo) mode kiosk tidak dijalankan", "info")
             return
-        try:
-            import kiosk as kiosk_mod
-            missing = kiosk_mod.missing_requirements()
-        except Exception as error:  # noqa
-            missing = [str(error)]
-        if missing:
-            a.toast("Kiosk butuh: %s" % ", ".join(missing), "bad", 8)
-            return
 
         def go():
             a.kiosk_requested = True      # main() beralih ke kiosk.py setelah curses ditutup
             a.running = False
-        confirm(a, "Tampilkan dashboard layar penuh? (tahan POWER 3 dtk untuk kembali)", go)
+
+        def ready():
+            try:
+                import kiosk as kiosk_mod
+                missing = kiosk_mod.missing_requirements()
+            except Exception as error:  # noqa
+                missing = [str(error)]
+            if missing:
+                a.toast("Kiosk butuh: %s" % ", ".join(missing), "bad", 8)
+                return
+            confirm(a, "Tampilkan dashboard layar penuh? (tahan POWER 3 dtk untuk kembali)", go)
+
+        # Paket kiosk lalu Streamlit dipasang otomatis (dengan konfirmasi) bila belum ada.
+        require_deps(a, "kiosk", lambda: require_deps(a, "dashboard", ready))
 
     def reset(a):
         a.cfg.reset()
