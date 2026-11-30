@@ -52,9 +52,11 @@ def read_text(path, default=""):
 def read_json(path, default):
     try:
         with open(path, encoding="utf-8") as stream:
-            return json.load(stream)
+            data = json.load(stream)
     except (OSError, ValueError):
         return default
+    # Tipe tak terduga (mis. config berisi list) diperlakukan seperti file rusak.
+    return data if isinstance(data, type(default)) else default
 
 
 def process_running(name):
@@ -253,10 +255,12 @@ def lte_status():
         "operator name": "operator", "registration": "registration",
     }
     for line in output.splitlines():
-        lowered = line.strip().lower()
+        # Format mmcli: "  Status   |   state: connected" / "           |   access tech: lte"
+        field = line.rsplit("|", 1)[-1].strip()
+        lowered = field.lower()
         for label, key in mappings.items():
-            if lowered.startswith(label + ":"):
-                data[key] = line.split(":", 1)[-1].strip()
+            if lowered.startswith(label + ":") and key not in data:
+                data[key] = field.split(":", 1)[-1].strip()
     return data
 
 

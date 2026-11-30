@@ -916,7 +916,18 @@ def captive_allow(ip):
         raise RuntimeError(out[-120:])
 
 
-_CAPTIVE_LOCK = threading.Lock()
+class _CaptiveLock:
+    """Lock antar proses (portal & TUI sama-sama mengubah daftar izin) via flock."""
+
+    def __enter__(self):
+        os.makedirs(RUN, exist_ok=True)
+        self.fd = os.open("%s/captive.lock" % RUN, os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(self.fd, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        fcntl.flock(self.fd, fcntl.LOCK_UN)
+        os.close(self.fd)
 
 
 def _captive_db():
@@ -933,12 +944,11 @@ def _captive_load():
 
 
 def _captive_record(ip, expires):
-    with _CAPTIVE_LOCK:
-        try:
-            os.makedirs(RUN, exist_ok=True)
+    try:
+        with _CaptiveLock():
             _captive_record_locked(ip, expires)
-        except OSError:
-            pass  # tanpa catatan: izin tetap diberikan, hanya tidak kedaluwarsa otomatis
+    except OSError:
+        pass  # tanpa catatan: izin tetap diberikan, hanya tidak kedaluwarsa otomatis
 
 
 def _captive_record_locked(ip, expires):
@@ -954,7 +964,7 @@ def captive_expire():
     """iptables tidak punya timeout per elemen: cabut izin klien yang sudah lewat 12 jam."""
     if which("nft") or not which("iptables"):
         return
-    with _CAPTIVE_LOCK:
+    with _CaptiveLock():
         _captive_expire_locked()
 
 
@@ -983,6 +993,7 @@ class Hotspot:
         self.eff = None          # (band, channel) yang benar-benar dipakai
         self.fwd_changed = False
         self.virtual_created = False   # ap0 dibuat oleh kita (bukan cfg saat ini)
+        self.stale_virtual = None      # ap0 sisa versi lama saat mode sekarang wlan langsung
         self.route_subnet = None       # subnet yang benar-benar dipakai saat start
         self.base = (0, 0)
         self.active_upstream = None
@@ -1015,10 +1026,16 @@ class Hotspot:
         except (OSError, ValueError):
             # Tanpa state (hotspot dari versi lama / start gagal sebelum save_state):
             # interface bernama ap_name yang masih ada pasti interface virtual buatan kita.
+            # Hanya interface bernama ap_name itu sendiri yang boleh dianggap buatan kita;
+            # jangan pernah menandai self.ap (bisa wlan fisik) sebagai virtual.
             name = self.cfg["ap_name"]
-            if os.path.exists("/sys/class/net/%s" % name) and name not in (self.cfg["wlan"], "wlan0"):
-                self.virtual_created = True
-                self.ap = self.ap or name
+            if (os.path.exists("/sys/class/net/%s" % name)
+                    and name not in (self.cfg["wlan"], "wlan0", self.phy_iface())):
+                if self.ap in (None, name):
+                    self.ap = name
+                    self.virtual_created = True
+                else:
+                    self.stale_virtual = name
             return
         self.virtual_created = bool(data.get("virtual_created"))
         self.fwd_changed = bool(data.get("fwd_changed"))
@@ -1608,6 +1625,11 @@ class Hotspot:
             sh("ip addr flush dev %s" % ap)
             if which("nmcli"):
                 sh("nmcli dev set %s managed yes" % ap)
+        stale = self.stale_virtual
+        if stale and stale != ap and os.path.exists("/sys/class/net/%s" % stale):
+            sh(["ip", "link", "set", stale, "down"])
+            sh(["iw", "dev", stale, "del"])
+        self.stale_virtual = None
         self.virtual_created = False
         self.route_subnet = None
         for n in ("dnsmasq", "hostapd", "captive"):
@@ -1660,6 +1682,8 @@ class UpstreamMonitor(threading.Thread):
                 self.sync_lte(hs, wifi)
                 self.sync_upstream(hs, wifi)
                 self.sync_radio(hs)
+                if hs.cfg["captive_portal"]:
+                    captive_expire()   # tetap jalan walau proses portal mati
             except Exception as e:
                 self.app.log("ERR monitor upstream: %s" % e)
 
@@ -2706,6 +2730,11 @@ def toggle(app, key, note=True):
 
 def toggle_captive(app):
     # Aturan firewall & proses portal dipasang saat start; terapkan langsung jika hotspot hidup.
+    if app.busy or app.hs.state in ("starting", "stopping"):
+        # Jangan ubah konfigurasi jika restart tidak bisa dijalankan sekarang:
+        # konfigurasi dan aturan firewall yang aktif akan tidak sinkron.
+        app.toast("Tunggu proses yang berjalan selesai, lalu coba lagi", "warn")
+        return
     toggle(app, "captive_portal", note=False)
     if app.hs.state == "on":
         restart_hotspot(app)
@@ -3193,9 +3222,40 @@ HELP = [
 ]
 
 
+def ids_running(name):
+    # -x: nama proses persis (pgrep -f akan cocok dengan dirinya sendiri / `tail -f /var/log/snort`).
+    return sh(["pgrep", "-x", name], timeout=2)[0] == 0
+
+
+def ids_start(app, name, args):
+    # Popen terlepas dengan output ke DEVNULL: tidak memblokir UI dan tidak mati karena SIGPIPE.
+    try:
+        subprocess.Popen([name] + args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+        app.toast("%s dijalankan" % name, "good")
+    except OSError as error:
+        app.toast("Gagal menjalankan %s: %s" % (name, error), "bad", 8)
+
+
+def tail_lines(path, count=50, max_bytes=65536):
+    """Baca hanya bagian akhir file (log IDS bisa berukuran GB)."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - max_bytes))
+            data = f.read().decode("utf-8", "replace")
+    except OSError:
+        return []
+    lines = data.splitlines()
+    if size > max_bytes and lines:
+        lines = lines[1:]   # baris pertama kemungkinan terpotong
+    return lines[-count:]
+
+
 def snort_menu(app):
     def find_cfg():
-        for p in ("/etc/snort/snort.lua", "/etc/snort/snort.conf", "/etc/snort/snort.rules"):
+        for p in ("/etc/snort/snort.lua", "/etc/snort/snort.conf"):
             if os.path.exists(p):
                 return p
         return None
@@ -3210,22 +3270,21 @@ def snort_menu(app):
         bin_path = which("snort")
         running = False
         if bin_path:
-            rc, _ = sh("pgrep -f snort", timeout=2)
-            running = rc == 0
+            running = ids_running("snort")
         cfg = find_cfg()
         items = [
             Item("Binary", lambda a: None, value=lambda a: bin_path or "tidak ditemukan"),
-            Item("Status", lambda a: None, value=lambda a: "berjalan" if (bin_path and sh("pgrep -f snort", timeout=2)[0] == 0) else "mati"),
+            Item("Status", lambda a: None, value=lambda a: "berjalan" if running else "mati"),
             Item("Config", lambda a: None, value=lambda a: cfg or "tidak ditemukan"),
         ]
         if bin_path and cfg:
             if running:
-                items.append(Item("Hentikan snort", lambda a: sh("pkill -f snort"), value=""))
+                items.append(Item("Hentikan snort", lambda a: sh(["pkill", "-x", "snort"]), value=""))
             else:
                 iface = app.hs.ap or app.hs.ap_iface() or "eth0"
-                cmd = "snort -c %s -i %s -A alert_fast -l /var/log/snort &" % (cfg, iface)
-                items.append(Item("Jalankan snort", lambda a: sh(cmd, timeout=3), value=""))
-            items.append(Item("Lihat log", lambda a: a.push(TextView("Snort log", (rd(find_log()) or "(kosong)").splitlines()[-50:])), value=""))
+                args = ["-c", cfg, "-i", iface, "-A", "alert_fast", "-l", "/var/log/snort"]
+                items.append(Item("Jalankan snort", lambda a: ids_start(a, "snort", args), value=""))
+            items.append(Item("Lihat log", lambda a: a.push(TextView("Snort log", tail_lines(find_log()) or ["(kosong)"])), value=""))
         return items
     return MenuScreen("Snort", build)
 
@@ -3247,22 +3306,21 @@ def suricata_menu(app):
         bin_path = which("suricata")
         running = False
         if bin_path:
-            rc, _ = sh("pgrep -f suricata", timeout=2)
-            running = rc == 0
+            running = ids_running("suricata")
         cfg = find_cfg()
         items = [
             Item("Binary", lambda a: None, value=lambda a: bin_path or "tidak ditemukan"),
-            Item("Status", lambda a: None, value=lambda a: "berjalan" if (bin_path and sh("pgrep -f suricata", timeout=2)[0] == 0) else "mati"),
+            Item("Status", lambda a: None, value=lambda a: "berjalan" if running else "mati"),
             Item("Config", lambda a: None, value=lambda a: cfg or "tidak ditemukan"),
         ]
         if bin_path and cfg:
             if running:
-                items.append(Item("Hentikan suricata", lambda a: sh("pkill -f suricata"), value=""))
+                items.append(Item("Hentikan suricata", lambda a: sh(["pkill", "-x", "suricata"]), value=""))
             else:
                 iface = app.hs.ap or app.hs.ap_iface() or "eth0"
-                cmd = "suricata -c %s -i %s -l /var/log/suricata -D" % (cfg, iface)
-                items.append(Item("Jalankan suricata", lambda a: sh(cmd, timeout=5), value=""))
-            items.append(Item("Lihat log", lambda a: a.push(TextView("Suricata log", (rd(find_log()) or "(kosong)").splitlines()[-50:])), value=""))
+                args = ["-c", cfg, "-i", iface, "-l", "/var/log/suricata", "-D"]
+                items.append(Item("Jalankan suricata", lambda a: ids_start(a, "suricata", args), value=""))
+            items.append(Item("Lihat log", lambda a: a.push(TextView("Suricata log", tail_lines(find_log()) or ["(kosong)"])), value=""))
         return items
     return MenuScreen("Suricata", build)
 
