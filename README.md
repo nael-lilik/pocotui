@@ -67,6 +67,23 @@ sudo ./setup.sh --yes             # non-interaktif, pakai nilai yang ada/default
 ```
 
 Menjalankan ulang wizard aman: nilai lama menjadi default dan `.env` lama dicadangkan.
+
+### Auto-update dari Git
+
+Jika POCO-TUI dipasang dari clone Git, perangkat bisa memperbarui dirinya sendiri:
+
+```sh
+sudo ./install.sh --auto-update      # atau jawab "y" di wizard setup.sh
+sudo pocotui-update --check          # cek apakah ada update
+sudo pocotui-update                  # perbarui sekarang
+sudo ./install.sh --no-auto-update   # matikan
+```
+
+Tiap jam (systemd timer, atau cron `/etc/periodic/hourly` di Alpine/postmarketOS) `update.sh`
+menjalankan `git fetch`, lalu fast-forward ke branch upstream dan `install.sh --update` jika ada
+commit baru. Update dilewati bila ada perubahan lokal yang belum di-commit atau riwayat bercabang,
+jadi tidak ada yang ditimpa. Dashboard web dimulai ulang otomatis; TUI yang sedang berjalan memakai
+versi baru setelah dibuka ulang (hotspot tidak diputus). Log: `/var/log/pocotui-update.log`.
 Atau pasang manual:
 
 ```sh
