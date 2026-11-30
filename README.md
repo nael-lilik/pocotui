@@ -166,7 +166,8 @@ membangunkan layar. Lewat SSH/keyboard: panah atau `j/k`, Enter, Esc/`q`.
 | Pengaturan > Tampilan & daya | Kecerahan, timeout layar, tema, ASCII/Unicode, profil CPU |
 | Monitoring & layanan | Snort, Suricata, LTE, GPS (peta terminal penuh + zoom), web dashboard, webcam |
 | Log | Log aplikasi dan layanan |
-| Sistem | Hotspot otomatis, AP idle, shutdown baterai, eco otomatis, info perangkat, **mode kiosk**, keluar, reboot, matikan, reset |
+| Sistem | Hotspot otomatis, AP idle, shutdown baterai, eco otomatis, info perangkat, **update POCO-TUI**, **mode kiosk**, keluar, reboot, matikan, reset |
+| Update POCO-TUI | Cek update, update sekarang, mulai ulang TUI ke versi baru, riwayat update (juga ada di menu utama) |
 | Bantuan | Peta tombol |
 
 Perubahan pengaturan radio berlaku setelah *Restart hotspot* (ada pengingat di layar); captive portal
@@ -270,6 +271,10 @@ sudo pocotui-update --check          # cek apakah ada update
 sudo pocotui-update                  # perbarui sekarang
 sudo ./install.sh --no-auto-update   # matikan
 ```
+
+Dari layar HP: Menu > **Update POCO-TUI** > **Cek update** atau **Update sekarang** (dengan konfirmasi).
+Setelah update terpasang, pilih **Mulai ulang TUI** untuk memakai versi baru; hotspot tetap berjalan.
+**Riwayat update** menampilkan isi log update.
 
 Auto-update memakai salinan source terpisah di `/opt/pocotui` milik root, di-clone dari remote `origin`
 lewat HTTPS (remote SSH otomatis diubah ke HTTPS; repo privat butuh akses HTTPS). Akun biasa tidak bisa

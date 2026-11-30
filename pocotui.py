@@ -3864,6 +3864,92 @@ def camera_menu(app):
     return MenuScreen("Webcam / CCTV", build)
 
 
+# ----------------------------------------------------------------------------
+# Update program
+# ----------------------------------------------------------------------------
+UPDATE_LOG = "/var/log/pocotui-update.log"
+
+
+def find_updater():
+    """Perintah auto-update yang dipasang `install.sh --auto-update` (None bila belum)."""
+    path = which("pocotui-update")
+    if path:
+        return [path]
+    if os.path.isfile("/opt/pocotui/update.sh"):
+        return ["/opt/pocotui/update.sh"]
+    return None
+
+
+def update_menu(app):
+    state = {"result": None}
+
+    def run_updater(a, args, label, timeout):
+        updater = find_updater()
+
+        def fn():
+            if a.demo:
+                time.sleep(1)
+                return "(demo) Sudah versi terbaru." if args else "(demo) update selesai"
+            rc, out = sh(updater + args, timeout=timeout)
+            if rc == 124:
+                raise RuntimeError("update melebihi batas waktu; lihat %s" % UPDATE_LOG)
+            if rc:
+                raise RuntimeError(out.splitlines()[-1][-120:] if out else "update gagal")
+            return out or "(tidak ada keluaran)"
+
+        def done(out):
+            state["result"] = out
+            a.push(TextView(label, out.splitlines() or ["(kosong)"]))
+            if "update selesai" in out:
+                a.toast("Update terpasang. Pilih 'Mulai ulang TUI' untuk memakai versi baru", "good", 8)
+
+        a.job(label, fn, then=done)
+
+    def restart(a):
+        a.restart_requested = True       # main() menjalankan ulang TUI setelah curses ditutup
+        a.running = False
+
+    def log_lines(a):
+        if a.demo:
+            return ["(demo) belum ada riwayat update"]
+        return tail_lines(UPDATE_LOG, 80) or ["(belum ada riwayat update di %s)" % UPDATE_LOG]
+
+    def last_update(a):
+        for line in reversed(log_lines(a)):
+            if "update selesai" in line:
+                return line[:16]
+        return "-"
+
+    def build(a):
+        if not find_updater() and not a.demo:
+            return [
+                Item("Auto-update belum dipasang", lambda a: None, enabled=False),
+                Item("Cara mengaktifkan", lambda a: a.push(TextView("Update POCO-TUI", [
+                    "", "  Dari folder clone Git POCO-TUI jalankan:",
+                    "", "    sudo ./install.sh --auto-update", "",
+                    "  Setelah itu menu ini bisa mengecek dan",
+                    "  memasang update, dan perangkat memeriksa",
+                    "  update otomatis tiap jam."]))),
+                Item("Versi terpasang", lambda a: None, value=VERSION),
+            ]
+        items = [
+            Item("Cek update", lambda a: run_updater(a, ["--check"], "Cek update", 60)),
+            Item("Update sekarang", lambda a: confirm(
+                a, "Pasang update sekarang? (hotspot tetap jalan)",
+                lambda: run_updater(a, [], "Update POCO-TUI", 600))),
+        ]
+        if state["result"] and "update selesai" in state["result"]:
+            items.append(Item("Mulai ulang TUI (pakai versi baru)", restart, value=""))
+        items += [
+            Item("Riwayat update", lambda a: a.push(TextView("Riwayat update", log_lines, follow=True))),
+            Item("Update terakhir", lambda a: None, value=last_update),
+            Item("Versi terpasang", lambda a: None, value=VERSION),
+        ]
+        return items
+
+    return MenuScreen("Update POCO-TUI", build)
+
+
 def settings_menu(app):
     return MenuScreen("Pengaturan", lambda a: [
         Item("Hotspot / WiFi", lambda a: a.push(wifi_menu(a))),
@@ -3900,6 +3986,7 @@ def main_menu(app):
             Item("Monitoring & layanan", lambda a: a.push(services_menu(a))),
             Item("Log", lambda a: a.push(LogScreen())),
             Item("Sistem", lambda a: a.push(system_menu(a))),
+            Item("Update POCO-TUI", lambda a: a.push(update_menu(a))),
             Item("Bantuan / peta tombol", lambda a: a.push(TextView("Bantuan", HELP))),
         ]
     return MenuScreen("Menu Utama", build)
@@ -4150,6 +4237,7 @@ def system_menu(app):
         Item("Eco otomatis saat baterai <=20%", lambda a: toggle(a, "auto_eco_battery", False),
              value=lambda a: "ON" if a.cfg["auto_eco_battery"] else "OFF"),
         Item("Info perangkat", device_info),
+        Item("Update POCO-TUI", lambda a: a.push(update_menu(a))),
         Item("Mode kiosk (dashboard layar penuh)", kiosk),
         Item("Keluar TUI (hotspot tetap jalan)", quit_keep),
         Item("Matikan hotspot lalu keluar", lambda a: confirm(a, "Matikan hotspot & keluar?", lambda: quit_all(a))),
@@ -4190,6 +4278,7 @@ class App:
         self.running = True
         self.stop_on_exit = False
         self.kiosk_requested = False
+        self.restart_requested = False
         self.logbuf = collections.deque(maxlen=300)
         self.display = Display(self.demo)
         self.hs = Hotspot(self)
@@ -4791,6 +4880,9 @@ def main():
         pass
     finally:
         app.shutdown()
+    if app.restart_requested:
+        # Jalankan ulang TUI (mis. setelah update); hotspot tetap berjalan dan diadopsi lagi.
+        os.execv(sys.executable, [sys.executable, os.path.abspath(sys.argv[0])] + sys.argv[1:])
     if app.kiosk_requested:
         # Ganti proses ini dengan kiosk di terminal yang sama; kiosk kembali ke TUI saat
         # POWER ditahan. Hotspot tetap berjalan dan diadopsi lagi oleh TUI.
