@@ -56,12 +56,37 @@ def find_browser():
     return None
 
 
-def seat_wrapper():
-    """cage butuh seat: pakai logind/seatd yang berjalan, atau jalankan lewat seatd-launch."""
-    if os.path.isdir("/run/systemd/seats") or os.path.exists("/run/seatd.sock"):
+def start_seatd_service():
+    """Nyalakan service seatd (OpenRC/systemd) lalu tunggu socket-nya muncul."""
+    for command in (["rc-service", "seatd", "start"], ["systemctl", "start", "seatd"]):
+        if shutil.which(command[0]):
+            subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            break
+    for _ in range(20):
+        if os.path.exists("/run/seatd.sock"):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def seat_wrapper(start_service=False):
+    """cage butuh seat (akses DRM + input). Urutan:
+
+    1. seatd sudah berjalan (/run/seatd.sock).
+    2. Proses ini berada dalam sesi logind (XDG_SESSION_ID). /run/systemd/seats saja tidak cukup:
+       elogind membuatnya, tetapi TUI di tty1 dari inittab/systemd tidak punya sesi login,
+       sehingga logind menolak membuka seat ("Backend 'logind' failed to open seat").
+    3. seatd-launch: menjalankan seatd sementara khusus untuk cage.
+    4. Menyalakan service seatd.
+    """
+    if os.path.exists("/run/seatd.sock"):
+        return []
+    if os.environ.get("XDG_SESSION_ID") and os.path.isdir("/run/systemd/seats"):
         return []
     if shutil.which("seatd-launch"):
         return ["seatd-launch", "--"]
+    if start_service and shutil.which("seatd") and start_seatd_service():
+        return []
     return None
 
 
@@ -70,8 +95,8 @@ def missing_requirements():
     missing = []
     if not shutil.which("cage"):
         missing.append("cage")
-    if seat_wrapper() is None:
-        missing.append("seatd (atau logind)")
+    if seat_wrapper() is None and not shutil.which("seatd"):
+        missing.append("seatd (apk add seatd)")
     if not find_browser():
         missing.append("browser (chromium/firefox)")
     if not shutil.which("streamlit"):
@@ -222,7 +247,11 @@ def launch(url):
         browser += ["--profile", profile]
     browser.append(url)
     log("menjalankan %s di cage" % name)
-    return subprocess.Popen(seat_wrapper() + ["cage", "-s", "--"] + browser, env=env,
+    seat = seat_wrapper(start_service=True)
+    if seat is None:
+        raise RuntimeError("tidak ada seat untuk cage: pasang seatd (apk add seatd)")
+    log("seat: %s" % (" ".join(seat) if seat else "seatd/logind yang sudah berjalan"))
+    return subprocess.Popen(seat + ["cage", "-s", "--"] + browser, env=env,
                             stdout=subprocess.DEVNULL, stderr=open(os.path.join(pocotui.RUN, "kiosk.log"), "ab"),
                             start_new_session=True)
 
@@ -295,6 +324,7 @@ def run_kiosk(fds):
         revoke_token(token)
     if proc.returncode not in (0, None, -signal.SIGTERM):
         log("browser berhenti (kode %s); lihat %s/kiosk.log" % (proc.returncode, pocotui.RUN))
+        log("jika log menyebut 'open seat': pastikan seatd terpasang (apk add seatd)")
         time.sleep(3)
 
 

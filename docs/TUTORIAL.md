@@ -208,6 +208,12 @@ sudo ./install.sh --auto-update
 sudo pocotui-update --check      # pastikan perintah terpasang dan GitHub terjangkau
 ```
 
+Atau langsung dari layar HP:
+
+1. Menu > **Update POCO-TUI > Cek update** untuk melihat commit baru yang tersedia.
+2. **Update sekarang**, lalu **YA, lanjutkan**. Tunggu sampai muncul "Update terpasang".
+3. **Mulai ulang TUI (pakai versi baru)**. Hotspot tidak diputus.
+
 Setiap jam perangkat mengambil commit baru dari GitHub ke salinan `/opt/pocotui` milik root, lalu memasang
 ulang program. Hotspot tidak diputus; TUI memakai versi baru setelah dibuka ulang. Riwayat ada di
 `/var/log/pocotui-update.log`. Matikan dengan `sudo ./install.sh --no-auto-update`.
