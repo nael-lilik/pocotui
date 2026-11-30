@@ -8,7 +8,7 @@
 #   ./install.sh --no-packages    lewati pemasangan paket (hanya salin file)
 #   ./install.sh --auto-update    periksa Git tiap jam & perbarui otomatis (update.sh)
 #   ./install.sh --no-auto-update matikan auto-update
-#   ./install.sh --kiosk          + paket mode kiosk (cage + chromium) untuk dashboard layar penuh
+#   ./install.sh --kiosk          + paket mode kiosk (sway, wvkbd, chromium, seatd) untuk dashboard layar penuh
 #
 # Variabel: PREFIX=/usr/local (lokasi pasang)
 set -e
@@ -115,8 +115,11 @@ if [ "$UPDATE" = 1 ]; then
     ensure_dep "nft|iptables" iptables iptables
     ensure_dep ffmpeg ffmpeg ffmpeg
     ensure_dep qrencode libqrencode-tools qrencode
-    if command -v cage >/dev/null 2>&1; then
+    # Kiosk sudah pernah dipasang (cage/sway ada): lengkapi seat, sway (sentuh + keyboard) & wvkbd.
+    if command -v cage >/dev/null 2>&1 || command -v sway >/dev/null 2>&1; then
       ensure_dep "seatd|seatd-launch" seatd seatd
+      ensure_dep sway sway sway
+      ensure_dep "wvkbd-mobintl|wvkbd" wvkbd-mobintl wvkbd
     fi
   fi
 elif [ "$PACKAGES" = 1 ]; then
@@ -144,13 +147,13 @@ else
 fi
 
 if [ "$KIOSK" = 1 ]; then
-  echo "[*] Memasang paket mode kiosk (cage + chromium; bisa ratusan MB)"
+  echo "[*] Memasang paket mode kiosk (sway, wvkbd, chromium, seatd; bisa ratusan MB)"
   if command -v apk >/dev/null 2>&1; then
-    for p in cage chromium font-noto seatd; do
+    for p in sway wvkbd-mobintl chromium font-noto seatd; do
       apk add --no-cache "$p" >/dev/null 2>&1 && echo "    + $p" || echo "    ! lewati $p (tidak ada/gagal)"
     done
   elif command -v apt-get >/dev/null 2>&1; then
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cage chromium fonts-noto-core seatd >/dev/null \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sway wvkbd chromium fonts-noto-core seatd >/dev/null \
       && echo "    + cage chromium" || echo "    ! gagal memasang paket kiosk"
   fi
 fi
