@@ -16,6 +16,11 @@ Jalankan bot terpasang dengan `sudo telegram-bot` (atau `python3 telegram_bot.py
 Secara default bot hanya menerima perintah dari chat pribadi pemilik (`TELEGRAM_CHAT_ID` harus sama
 dengan ID pengguna). Untuk grup, atur `TELEGRAM_ALLOWED_USER_ID` ke ID akun Telegram yang diizinkan;
 pesan pengguna grup lain akan diabaikan. Bot menyediakan status perangkat dan pemeriksaan baca-saja.
+Bot tidak bergantung pada LLM: pertanyaan umum (baterai, suhu, internet, klien, LTE, IP, RAM,
+status) dijawab langsung dari data perangkat. LLM hanya dipakai untuk pertanyaan lain, dan jika LLM
+tidak bisa dihubungi bot membalas dengan status perangkat. `BOT_LLM=auto` (default) memakai LLM hanya
+bila endpoint dikonfigurasi, `BOT_LLM=off` mematikannya, `BOT_LLM=on` selalu mencoba; perintah `/llm on|off|auto`
+mengubahnya sampai bot dimulai ulang.
 Kontrol hotspot melalui Telegram sengaja dinonaktifkan agar tidak melewati pengelolaan nftables,
 failover, dan proteksi POCO-TUI. Perintah Docker/Podman dibatasi ke `ps`, `images`, dan statistik baca-saja.
 `OLLAMA_URL`, `OLLAMA_MODEL`, `REMOTE_URL`, dan `LLM_MODEL` mengatur endpoint serta
@@ -107,6 +112,15 @@ Perintah `--autostart` hanya mengatur TUI terminal, bukan dashboard web. Jika St
 menampilkan peringatan dan melewati service dashboard; pasang Streamlit lalu jalankan kembali installer.
 Service dapat dihentikan/dimulai dengan `rc-service pocotui-dashboard stop|start` atau
 `systemctl stop|start pocotui-dashboard.service`.
+
+### Mode kiosk (dashboard layar penuh)
+
+Menu **Sistem > Mode kiosk** menutup TUI dan menampilkan dashboard web layar penuh di layar HP
+(compositor `cage` + browser). Hotspot tetap berjalan. **Tahan POWER ~3 detik** untuk kembali ke TUI.
+Login dashboard dilakukan otomatis dengan token sementara yang dicabut saat keluar dari kiosk.
+Paketnya besar, jadi dipasang terpisah: `sudo ./install.sh --kiosk` (cage + chromium). Browser lain
+bisa dipilih dengan `KIOSK_BROWSER=firefox`. Dashboard web (Streamlit) harus terpasang; kiosk mencoba
+menyalakan service-nya bila belum jalan. Log browser: `/run/pocotui/kiosk.log`.
 
 ### Webcam / CCTV portabel
 

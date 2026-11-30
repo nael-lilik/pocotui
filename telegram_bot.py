@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -83,18 +84,94 @@ def run(cmd, timeout=10):
         return str(e)
 
 
-def system_status():
+def _battery():
     bat = run("cat /sys/class/power_supply/*/capacity 2>/dev/null | head -1").strip()
+    status = run("cat /sys/class/power_supply/*/status 2>/dev/null | head -1").strip()
+    return f"🔋 Battery : {bat or '?'}%" + (f" ({status})" if status else "")
+
+
+def _temp():
     temp = run("cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null").strip()
-    temp = f"{int(temp)/1000:.1f}°C" if temp.isdigit() else "?"
-    load = run("awk '{print $1}' /proc/loadavg").strip()
-    mem = run("free -h | awk '/^Mem:/{print $3\"/\"$2}'").strip()
-    ip = run("ip -4 addr show 2>/dev/null | grep -oP 'inet \\K[\\d.]+' | head -1").strip()
-    inet = "🟢 ONLINE" if "1 received" in run("ping -c1 -W2 8.8.8.8 2>/dev/null") else "🔴 OFFLINE"
+    return "🌡 Temp    : " + (f"{int(temp)/1000:.1f}°C" if temp.isdigit() else "?")
+
+
+def _load():
+    return "⚙️ Load    : " + (run("awk '{print $1}' /proc/loadavg").strip() or "?")
+
+
+def _mem():
+    return "🧠 Mem     : " + (run("free -h | awk '/^Mem:/{print $3\"/\"$2}'").strip() or "?")
+
+
+def _ip():
+    return "🌐 IP      : " + (run("ip -4 addr show 2>/dev/null | grep -oP 'inet \\K[\\d.]+' | grep -v '^127\\.' | tr '\\n' ' '").strip() or "?")
+
+
+def _internet():
+    ok = "1 received" in run("ping -c1 -W2 8.8.8.8 2>/dev/null")
+    return "📡 Net     : " + ("🟢 ONLINE" if ok else "🔴 OFFLINE")
+
+
+def _clients():
+    out = run("ip neigh show dev ap0 2>/dev/null").strip()
+    rows = [line for line in out.splitlines() if "lladdr" in line and "FAILED" not in line]
+    return f"👥 Klien   : {len(rows)} terhubung" + ("".join("\n   " + r.split()[0] for r in rows) if rows else "")
+
+
+def _lte():
+    out = run("mmcli -m 0 2>/dev/null")
+    info = [s.split("|")[-1].strip() for s in out.splitlines()
+            if any(k in s for k in ("state:", "access tech:", "signal quality:", "operator name:"))]
+    return "📶 LTE\n   " + ("\n   ".join(info) if info else "(modem tidak terdeteksi)")
+
+
+def system_status():
     return (f"{NEON} POCO-TUI STATUS {NEON}\n"
-            f"🔋 Battery : {bat}%\n🌡 Temp    : {temp}\n"
-            f"⚙️ Load    : {load}\n🧠 Mem     : {mem}\n"
-            f"🌐 IP      : {ip}\n📡 Net     : {inet}")
+            + "\n".join(f() for f in (_battery, _temp, _load, _mem, _ip, _internet)))
+
+
+# Jawaban lokal tanpa LLM: kata kunci (ID/EN) -> fungsi pembaca data perangkat.
+LOCAL_TOPICS = (
+    (("baterai", "battery", "batre", "daya", "cas", "charging"), _battery),
+    (("suhu", "temp", "panas", "hot"), _temp),
+    (("internet", "online", "offline", "koneksi", "connected", "ping"), _internet),
+    (("klien", "client", "terhubung", "pengguna", "user", "device", "perangkat"), _clients),
+    (("lte", "sinyal", "signal", "operator", "modem", "4g", "seluler"), _lte),
+    (("ip", "alamat"), _ip),
+    (("ram", "memori", "memory", "mem"), _mem),
+    (("load", "cpu", "beban"), _load),
+)
+
+
+def local_answer(text):
+    """Jawab pertanyaan umum langsung dari data perangkat; None jika tidak dikenali."""
+    words = set(re.findall(r"[a-z0-9]+", text.lower()))
+    parts = [fn() for keys, fn in LOCAL_TOPICS if words & set(keys)]
+    if not parts and words & {"status", "kondisi", "keadaan", "cek"}:
+        return system_status()
+    return "\n".join(parts) if parts else None
+
+
+# BOT_LLM: auto (pakai LLM hanya jika dikonfigurasi), off (tanpa LLM), on (selalu coba LLM).
+LLM_MODE = os.environ.get("BOT_LLM", "auto").strip().lower() or "auto"
+
+
+def set_llm_mode(mode):
+    global LLM_MODE
+    LLM_MODE = mode
+
+
+def llm_available():
+    if LLM_MODE == "off":
+        return False
+    if LLM_MODE == "on":
+        return True
+    return bool((OLLAMA_URL and OLLAMA_MODEL)
+                or (REMOTE_URL and MODEL and os.environ.get("LLM_API_KEY")))
+
+
+NOT_UNDERSTOOD = ("Maaf, saya tidak mengerti. Coba tanya soal baterai, suhu, internet, klien, "
+                  "LTE, IP, RAM, atau ketik /help.")
 
 
 def ask_llm(prompt):
@@ -180,8 +257,15 @@ def handle(text):
                  ("/hotspot ssid ", "/hotspot password ")
              ):
         return hotspot_control_disabled()
+    if t in ("/llm", "/llm status"):
+        return "LLM: %s (mode %s)" % ("aktif" if llm_available() else "nonaktif", LLM_MODE)
+    if t in ("/llm on", "/llm off", "/llm auto"):
+        set_llm_mode(t.split()[1])
+        return "Mode LLM: %s (sampai bot dimulai ulang; atur BOT_LLM di .env agar permanen)" % LLM_MODE
     if t.startswith("/ask ") or t.startswith("ask "):
         q = text.split(" ", 1)[1]
+        if not llm_available():
+            return local_answer(q) or "LLM nonaktif. " + NOT_UNDERSTOOD
         return ask_llm(q)
     if t.startswith("/docker ") or t.startswith("/podman "):
         cmd = text.split(" ", 1)[1]
@@ -209,9 +293,18 @@ def handle(text):
                 "/hotspot clients\n"
                 "/wifiscan\n/btscan\n/blescan\n"
                 "/containers\n/docker ps [-a] | images | stats --no-stream\n"
-                "/sms\n/lte\n/ask <q>\n/help")
-    ctx = system_status()
-    return ask_llm(f"Context:\n{ctx}\n\nUser: {text}")
+                "/sms\n/lte\n/ask <q>\n/llm [on|off|auto]\n/help\n"
+                "Atau tanya bebas: baterai, suhu, internet, klien, LTE, IP, RAM.")
+    # Pertanyaan umum dijawab lokal dulu; LLM hanya untuk yang tidak dikenali.
+    answer = local_answer(text)
+    if answer:
+        return answer
+    if not llm_available():
+        return NOT_UNDERSTOOD
+    reply = ask_llm(f"Context:\n{system_status()}\n\nUser: {text}")
+    if not reply or reply.startswith("LLM error"):
+        return "LLM tidak bisa dihubungi, ini status perangkat:\n" + system_status()
+    return reply
 
 
 def self_check():
