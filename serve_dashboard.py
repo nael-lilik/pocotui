@@ -66,10 +66,13 @@ def battery_status():
     for path in sorted(os.listdir("/sys/class/power_supply")) if os.path.isdir("/sys/class/power_supply") else []:
         root = os.path.join("/sys/class/power_supply", path)
         if read_text(os.path.join(root, "type")) == "Battery":
+            # Baterai pertama yang punya capacity (sama dengan TUI).
+            if result["percent"] is not None:
+                continue
             try:
                 result["percent"] = int(read_text(os.path.join(root, "capacity")))
             except ValueError:
-                pass
+                continue
             result["status"] = read_text(os.path.join(root, "status"), "unknown")
         elif read_text(os.path.join(root, "type")) != "Battery":
             result["charging"] = result["charging"] or read_text(os.path.join(root, "online")) == "1"

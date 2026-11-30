@@ -391,13 +391,23 @@ def save_gps_record(url, record, retention_days=30):
         if database:
             redis_command(sock, "SELECT", database)
         redis_command(sock, "XADD", key, "MAXLEN", "~", "50000", "*", "record", payload)
+        # Retensi berdasarkan umur (ID stream = milidetik). MINID butuh Redis >= 6.2;
+        # di versi lama hanya batas MAXLEN yang berlaku.
+        cutoff_ms = int((time.time() - retention_days * 86400) * 1000)
+        try:
+            redis_command(sock, "XTRIM", key, "MINID", "~", "%d-0" % cutoff_ms)
+        except RuntimeError:
+            pass
         redis_command(sock, "SET", key + ":latest", payload, "EX", retention_days * 86400)
         redis_command(sock, "EXPIRE", key, retention_days * 86400)
 
 
 def enable_modem_gps(app):
     with GPS_ENABLE_LOCK:
-        if getattr(app, "_gps_enabled_modem", None) == GPS_MODEM:
+        # Diulang tiap 5 menit: setelah ModemManager restart / modem reset, sumber lokasi
+        # mati lagi dan --location-get tetap sukses tanpa NMEA.
+        cached = getattr(app, "_gps_enabled_modem", None)
+        if cached and cached[0] == GPS_MODEM and time.monotonic() - cached[1] < 300:
             return True, ""
         errors = []
         enabled = False
@@ -409,7 +419,7 @@ def enable_modem_gps(app):
                 enabled = True
         if not enabled:
             return False, "; ".join(errors)
-        app._gps_enabled_modem = GPS_MODEM
+        app._gps_enabled_modem = (GPS_MODEM, time.monotonic())
         return True, ""
 
 
@@ -894,6 +904,7 @@ def captive_allow(ip):
         rc, out = sh(["nft", "add", "element", "ip", "pocotui", "captive_allowed",
                       "{ %s timeout %ds }" % (ip, CAPTIVE_SESSION_SECONDS)])
     elif which("iptables"):
+        _captive_record(ip, time.time() + CAPTIVE_SESSION_SECONDS)
         rc, out = sh(["iptables", "-C", "POCOTUI_CP", "-s", ip, "-j", "RETURN"])
         if rc:
             rc, out = sh(["iptables", "-I", "POCOTUI_CP", "-s", ip, "-j", "RETURN"])
@@ -903,6 +914,63 @@ def captive_allow(ip):
         rc, out = 1, "iptables / nftables belum terpasang"
     if rc:
         raise RuntimeError(out[-120:])
+
+
+_CAPTIVE_LOCK = threading.Lock()
+
+
+def _captive_db():
+    return "%s/captive_allowed.json" % RUN
+
+
+def _captive_load():
+    try:
+        with open(_captive_db()) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _captive_record(ip, expires):
+    with _CAPTIVE_LOCK:
+        try:
+            os.makedirs(RUN, exist_ok=True)
+            _captive_record_locked(ip, expires)
+        except OSError:
+            pass  # tanpa catatan: izin tetap diberikan, hanya tidak kedaluwarsa otomatis
+
+
+def _captive_record_locked(ip, expires):
+    data = _captive_load()
+    data[ip] = expires
+    tmp = _captive_db() + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f)
+    os.replace(tmp, _captive_db())
+
+
+def captive_expire():
+    """iptables tidak punya timeout per elemen: cabut izin klien yang sudah lewat 12 jam."""
+    if which("nft") or not which("iptables"):
+        return
+    with _CAPTIVE_LOCK:
+        _captive_expire_locked()
+
+
+def _captive_expire_locked():
+    data = _captive_load()
+    now = time.time()
+    expired = [ip for ip, until in data.items() if until <= now]
+    for ip in expired:
+        sh(["iptables", "-D", "POCOTUI_CP", "-s", ip, "-j", "RETURN"])
+        sh(["iptables", "-t", "nat", "-D", "POCOTUI_CPNAT", "-s", ip, "-j", "RETURN"])
+        del data[ip]
+    if expired:
+        tmp = _captive_db() + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(data, f)
+        os.replace(tmp, _captive_db())
 
 
 class Hotspot:
@@ -945,6 +1013,12 @@ class Hotspot:
             with open("%s/state.json" % RUN) as f:
                 data = json.load(f)
         except (OSError, ValueError):
+            # Tanpa state (hotspot dari versi lama / start gagal sebelum save_state):
+            # interface bernama ap_name yang masih ada pasti interface virtual buatan kita.
+            name = self.cfg["ap_name"]
+            if os.path.exists("/sys/class/net/%s" % name) and name not in (self.cfg["wlan"], "wlan0"):
+                self.virtual_created = True
+                self.ap = self.ap or name
             return
         self.virtual_created = bool(data.get("virtual_created"))
         self.fwd_changed = bool(data.get("fwd_changed"))
@@ -1301,6 +1375,8 @@ class Hotspot:
                 cmds += [
                     "iptables -N POCOTUI_CP", "iptables -t nat -N POCOTUI_CPNAT",
                     "iptables -A POCOTUI_CP -j DROP",
+                    # Portal harus bisa dijangkau walau policy INPUT = DROP.
+                    "iptables -A POCOTUI_IN -i %s -p tcp --dport %d -j ACCEPT" % (ap, captive_port()),
                     "iptables -t nat -A POCOTUI_CPNAT -p tcp --dport 80 -j REDIRECT --to-ports %d"
                     % captive_port(),
                     "iptables -A POCOTUI_FWD -i %s -j POCOTUI_CP" % ap,
@@ -1354,6 +1430,12 @@ class Hotspot:
 
     # -- start / stop --------------------------------------------------------
     def start(self):
+        # Seluruh start memegang lock: stop() (mis. saat keluar TUI) menunggu start selesai
+        # alih-alih membersihkan sambil start masih menyalakan hostapd/dnsmasq.
+        with self.lock:
+            self._start_locked()
+
+    def _start_locked(self):
         app, c = self.app, self.cfg
         self.state, self.error = "starting", ""
         if app.demo:
@@ -1533,21 +1615,23 @@ class Hotspot:
                 os.remove("%s/%s.pid" % (RUN, n))
             except OSError:
                 pass
-        try:
-            os.remove("%s/state.json" % RUN)
-        except OSError:
-            pass
+        for name in ("state.json", "captive_allowed.json"):
+            try:
+                os.remove("%s/%s" % (RUN, name))
+            except OSError:
+                pass
 
     def stop(self):
-        self.state = "stopping"
-        if self.app.demo:
-            time.sleep(0.8)
-            self.state = "off"
-            self.app.log("(demo) hotspot dimatikan")
-            return
-        self._cleanup(self.ap or self.ap_iface())
-        self.state, self.error = "off", ""
-        self.app.log("hotspot dimatikan")
+        with self.lock:
+            self.state = "stopping"
+            if self.app.demo:
+                time.sleep(0.8)
+                self.state = "off"
+                self.app.log("(demo) hotspot dimatikan")
+                return
+            self._cleanup(self.ap or self.ap_iface())
+            self.state, self.error = "off", ""
+            self.app.log("hotspot dimatikan")
 
 
 class UpstreamMonitor(threading.Thread):
@@ -1759,9 +1843,10 @@ class Stats(threading.Thread):
         cpu_t = [t for n, t in temps if re.search("cpu|tsens|soc|gpu", n)]
         d["temp"] = max(cpu_t) if cpu_t else (max(t for _, t in temps) if temps else None)
         bat, charger = {}, False
-        for ps in glob.glob("/sys/class/power_supply/*"):
+        # Urutan sama dengan dashboard web: baterai pertama (urut nama) yang punya capacity.
+        for ps in sorted(glob.glob("/sys/class/power_supply/*")):
             typ = rd(ps + "/type")
-            if typ == "Battery" and not bat:
+            if typ == "Battery" and not bat and rdi(ps + "/capacity") is not None:
                 i, v = rdi(ps + "/current_now"), rdi(ps + "/voltage_now")
                 bat = {"pct": rdi(ps + "/capacity"), "status": rd(ps + "/status"),
                        "w": (abs(i) * abs(v) / 1e12) if i and v else None}
@@ -2115,7 +2200,7 @@ class TerminalMapScreen:
             return
 
         map_y, map_x = 2, 1
-        map_h = max(3, h - app.top_margin - 6)
+        map_h = max(3, h - 6)
         map_w = max(1, w - 2)
         self.draw_map(app, points, current, recorder, map_x, map_y, map_w, map_h)
         if not dashboard:
@@ -2217,7 +2302,7 @@ class DashScreen:
         panels = [("HOTSPOT", self.rows_hotspot(app, d, inner)),
                   ("JARINGAN", self.rows_net(app, d, inner)),
                   ("SISTEM", self.rows_sys(app, d, (w - cw) - 4 if two else inner)),
-                  ("LTE", self.rows_lte(app, d, (w - cw) - 4 if two else inner)),
+                  None,  # LTE ada di tab Jaringan
                   ("GPS", self.rows_gps(app, d, (w - cw) - 4 if two else inner))]
         if two:
             y = y0
@@ -2227,6 +2312,8 @@ class DashScreen:
             half = (y1 - y0) // 2
             y2 = y0
             y2 += app.panel(y2, cw, w - cw, panels[2][0], panels[2][1], half)
+            if y1 - y2 >= 9:                 # cukup ruang: panel GPS + peta
+                y2 += app.panel(y2, cw, w - cw, panels[4][0], panels[4][1], (y1 - y2) // 2)
             self.map_preview(app, y2, cw, w - cw, y1 - y2)
         else:
             y = y0
@@ -2239,7 +2326,9 @@ class DashScreen:
                 self.map_preview(app, y, 0, w, min(6, remaining))
                 y += min(6, remaining)
             if y1 - y >= 3:
-                app.panel(y, 0, w, panels[2][0], panels[2][1], y1 - y)
+                y += app.panel(y, 0, w, panels[2][0], panels[2][1], y1 - y)
+            if y1 - y >= 3:
+                app.panel(y, 0, w, panels[4][0], panels[4][1], y1 - y)
 
     def map_preview(self, app, y, x, width, height):
         if height < 4 or width < 12:
@@ -2451,57 +2540,25 @@ class DashScreen:
         if cache is None:
             return [[("GPS      ", dim), ("mengambil data...", dim)]]
         _, rc2, out2 = app._gps_cache
-        lat = lon = alt = sats = hdop = fix = speed = None
-        if rc2 == 0:
-            # parse NMEA GGA
-            for l in (out2 or "").splitlines():
-                l = l.strip()
-                if "GGA" in l:
-                    parts = l.split(",")
-                    try:
-                        # lat
-                        if parts[2] and parts[3]:
-                            la = float(parts[2]); lad = int(la/100); lam = la - lad*100
-                            lat = lad + lam/60.0
-                            if parts[3] == "S": lat = -lat
-                        if parts[4] and parts[5]:
-                            lo = float(parts[4]); lod = int(lo/100); lom = lo - lod*100
-                            lon = lod + lom/60.0
-                            if parts[5] == "W": lon = -lon
-                        fix = parts[6]
-                        sats = parts[7]
-                        hdop = parts[8]
-                        alt = parts[9]
-                    except (ValueError, IndexError, TypeError):
-                        pass
-                if "RMC" in l:
-                    parts = l.split(",")
-                    try:
-                        if parts[7]:
-                            speed = float(parts[7]) * 1.852  # knots -> km/h
-                    except (ValueError, IndexError, TypeError):
-                        pass
-        if lat is not None and lon is not None:
-            rows.append([("Lat      ", dim), ("%.6f" % lat, c["wh"])])
-            rows.append([("Lon      ", dim), ("%.6f" % lon, c["wh"])])
-            rows.append([("Alt      ", dim), ("%s m" % alt if alt else "n/a", c["wh"])])
-            rows.append([("Satelit  ", dim), (sats or "n/a", c["wh"])])
-            rows.append([("HDOP     ", dim), (hdop or "n/a", c["wh"])])
-            rows.append([("Fix      ", dim), ({"0":"no fix","1":"GPS","2":"DGPS","3":"PPS","4":"RTK","5":"FRTK","6":"est"}.get(fix, fix or "n/a"), c["good"] if fix not in (None,"0","") else c["bad"])])
+        # Parser yang sama dengan perekam GPS: cek checksum, hemisfer, dan kualitas fix
+        # (GGA dengan fix 0 berisi koordinat basi, jangan ditampilkan).
+        parsed = parse_gps_nmea(out2) if rc2 == 0 else None
+        if parsed:
+            fix = str(parsed["fix"])
+            alt, sats, hdop, speed = (parsed["altitude_m"], parsed["satellites"],
+                                      parsed["hdop"], parsed["speed_kmh"])
+            rows.append([("Lat      ", dim), ("%.6f" % parsed["latitude"], c["wh"])])
+            rows.append([("Lon      ", dim), ("%.6f" % parsed["longitude"], c["wh"])])
+            rows.append([("Alt      ", dim), ("%.0f m" % alt if alt is not None else "n/a", c["wh"])])
+            rows.append([("Satelit  ", dim), (str(sats) if sats is not None else "n/a", c["wh"])])
+            rows.append([("HDOP     ", dim), ("%.1f" % hdop if hdop is not None else "n/a", c["wh"])])
+            rows.append([("Fix      ", dim), ({"1": "GPS", "2": "DGPS", "3": "PPS", "4": "RTK",
+                                               "5": "FRTK", "6": "est"}.get(fix, fix), c["good"])])
             if speed is not None:
                 rows.append([("Speed    ", dim), ("%.1f km/h" % speed, c["wh"])])
-            # akurasi perkiraan dari hdop
-            try:
-                acc = float(hdop) * 5 if hdop else None
-                if acc:
-                    rows.append([("Akurasi  ", dim), ("~%.0f m" % acc, c["wh"])])
-            except Exception:
-                pass
-            try:
-                has_altitude = float(alt or 0) != 0
-            except (TypeError, ValueError):
-                has_altitude = False
-            rows.append([("Mode     ", dim), ("3D" if fix in ("1","2","3","4","5","6") and has_altitude else "2D", c["wh"])])
+            if hdop:
+                rows.append([("Akurasi  ", dim), ("~%.0f m" % (hdop * 5), c["wh"])])
+            rows.append([("Mode     ", dim), ("3D" if alt else "2D", c["wh"])])
         else:
             # fallback: tampilkan raw
             if rc2 == 0:
@@ -2645,6 +2702,13 @@ def edit(app, title, key, validate, maxlen=63, note="", transform=None):
 
 def toggle(app, key, note=True):
     set_cfg(app, key, not app.cfg[key], note)
+
+
+def toggle_captive(app):
+    # Aturan firewall & proses portal dipasang saat start; terapkan langsung jika hotspot hidup.
+    toggle(app, "captive_portal", note=False)
+    if app.hs.state == "on":
+        restart_hotspot(app)
 
 
 def choose_cpu_profile(app):
@@ -3669,7 +3733,7 @@ def wifi_menu(app):
              value=lambda a: "virtual %s" % a.cfg["ap_name"] if a.cfg["virtual_ap"] else "wlan0 langsung"),
         Item("Kunci BSSID upstream WiFi", toggle_wifi_bssid_lock,
              value=lambda a: "ON" if a.cfg["wifi_lock_bssid"] else "OFF"),
-        Item("Captive portal (DNS hijack)", lambda a: toggle(a, "captive_portal"),
+        Item("Captive portal (login klien)", toggle_captive,
              value=lambda a: "ON" if a.cfg["captive_portal"] else "OFF"),
         Item("Interface WiFi induk", pick_wlan, value=lambda a: a.cfg["wlan"]),
         Item("Terapkan (restart hotspot)", lambda a: restart_hotspot(a), enabled=a.hs.state == "on"),
@@ -3819,8 +3883,16 @@ class App:
     def set_symbols(self):
         self.sym = SYM_A if self.cfg["ascii"] else SYM_U
 
+    def margin(self):
+        """Baris kosong di atas layar; dikurangi pada terminal pendek (sisakan >= 10 baris)."""
+        h = self.scr.getmaxyx()[0]
+        return max(0, min(self.top_margin, h - 10))
+
     def size(self):
-        return self.scr.getmaxyx()
+        # Ukuran logis (tanpa margin atas): semua layar menggambar dalam ruang ini,
+        # sehingga footer/toast/menu tidak terdorong ke luar layar.
+        h, w = self.scr.getmaxyx()
+        return max(1, h - self.margin()), w
 
     def push(self, s):
         self.stack.append(s)
@@ -3967,8 +4039,7 @@ class App:
     # -- primitif gambar ----------------------------------------------------------------
     def put(self, y, x, s, attr=0):
         h, w = self.scr.getmaxyx()
-        if y != h - 1:
-            y += self.top_margin
+        y += self.margin()
         if y < 0 or y >= h or x >= w or not s:
             return
         if x < 0:
@@ -4309,7 +4380,7 @@ class App:
             scr.refresh()
 
     def draw_podman(self, scr):
-        h, w = scr.getmaxyx()
+        h, w = self.size()
         scr.erase()
         self.put(0, 0, "PODMAN INFO", self.c["acc_b"])
         out = self.sh("podman ps -a 2>&1 || docker ps -a 2>&1") if hasattr(self, "sh") else None
@@ -4338,10 +4409,8 @@ class App:
         if self.stop_on_exit:
             # Tunggu start/stop yang sedang berjalan selesai, lalu bersihkan juga
             # hotspot yang gagal setengah jalan (state error).
-            deadline = time.time() + 30
-            while self.hs.state in ("starting", "stopping") and time.time() < deadline:
-                time.sleep(0.2)
-            if self.hs.state in ("on", "error", "starting"):
+            # stop() memakai lock hotspot, jadi menunggu start yang sedang berjalan selesai.
+            if self.hs.state in ("on", "error", "starting", "stopping"):
                 self.hs.stop()
 
 

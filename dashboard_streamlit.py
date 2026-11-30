@@ -419,10 +419,15 @@ def live_dashboard():
 
 
 SESSION_SECONDS = 30 * 24 * 3600
-SESSION_FILE = os.environ.get(
-    "DASHBOARD_SESSION_FILE",
-    os.path.join(os.path.expanduser("~"), ".pocotui_dashboard_sessions.json"),
-)
+# `or`: nilai kosong di .env (DASHBOARD_SESSION_FILE=) juga berarti pakai default.
+SESSION_FILE = os.environ.get("DASHBOARD_SESSION_FILE") or os.path.join(
+    os.path.expanduser("~"), ".pocotui_dashboard_sessions.json")
+
+
+@st.cache_resource
+def _memory_sessions():
+    # Salinan di memori proses: login tetap jalan walau file sesi tidak bisa ditulis.
+    return {}
 
 
 def _hash(token):
@@ -430,16 +435,23 @@ def _hash(token):
 
 
 def _load_sessions():
+    data = {}
     try:
         with open(SESSION_FILE) as f:
             data = json.load(f)
     except (OSError, ValueError):
-        return {}
+        pass
+    if not isinstance(data, dict):
+        data = {}
+    data.update(_memory_sessions())
     now = time.time()
     return {k: v for k, v in data.items() if isinstance(v, (int, float)) and v > now}
 
 
 def _save_sessions(sessions):
+    memory = _memory_sessions()
+    memory.clear()
+    memory.update(sessions)
     tmp = SESSION_FILE + ".tmp"
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

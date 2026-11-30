@@ -124,7 +124,17 @@ class Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
 
+def expire_loop():
+    while True:
+        time.sleep(60)
+        try:
+            pocotui.captive_expire()
+        except Exception as error:
+            print("captive portal: expire: %s" % error, file=sys.stderr, flush=True)
+
+
 def main():
+    threading.Thread(target=expire_loop, daemon=True).start()
     with Server((BIND, PORT), Handler) as httpd:
         print("Captive portal listening on %d" % PORT, flush=True)
         httpd.serve_forever()
