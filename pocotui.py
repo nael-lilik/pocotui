@@ -68,6 +68,7 @@ except ImportError:
 load_project_env()
 import multiguna as mg  # noqa: E402  (butuh .env sudah dimuat)
 import pkgmgr  # noqa: E402
+import smsutil  # noqa: E402
 APN = os.environ.get("APN", "")
 GPS_ENABLED_VALUE = os.environ.get("GPS_ENABLED", "1").strip().lower()
 if GPS_ENABLED_VALUE not in ("1", "true", "yes", "on", "0", "false", "no", "off"):
@@ -3590,14 +3591,72 @@ def sms_view(app, message):
         a.pop()                          # tutup tampilan pesan
         a.job("Menghapus SMS", fn, then=done)
 
-    app.push(TextView("SMS", lines, ok_label="Hapus",
-                      on_ok=lambda a: confirm(a, "Hapus SMS ini dari modem?", lambda: delete(a))))
+    def actions(a):
+        a.push(MenuScreen("SMS dari %s" % message["number"][:20], lambda a: [
+            Item("Balas", lambda a: (a.pop(), sms_compose(a, message["number"]))),
+            Item("Hapus dari modem", lambda a: (a.pop(), confirm(a, "Hapus SMS ini dari modem?",
+                                                                 lambda: delete(a))), danger=True),
+        ]))
+
+    app.push(TextView("SMS", lines, ok_label="Balas/Hapus", on_ok=actions))
+
+
+def sms_history_path():
+    return smsutil.history_path(RUN)
+
+
+def sms_send(app, number, text):
+    """Kirim SMS (dipanggil di thread job atau thread koneksi); dicatat di riwayat terkirim."""
+    number, text = smsutil.normalize_number(number), smsutil.clean_text(text)
+    try:
+        if app.demo:
+            time.sleep(1)
+        else:
+            smsutil.send(number, text)
+    except smsutil.SMSError as error:
+        smsutil.record(sms_history_path(), number, text, False, str(error))
+        raise
+    smsutil.record(sms_history_path(), number, text, True)
+    app.log("SMS terkirim ke %s (%d karakter)" % (number, len(text)))
+    return number
+
+
+def sms_compose(app, number=""):
+    def got_number(value):
+        try:
+            value = smsutil.normalize_number(value)
+        except smsutil.SMSError as error:
+            app.toast(str(error), "bad", 5)
+            return
+        app.push(EditScreen("SMS ke %s" % value, "", lambda text: send(value, text), None, 300,
+                            "Tulis pesan (maks. 300 karakter dari TUI)"))
+
+    def send(value, text):
+        try:
+            text = smsutil.clean_text(text)
+        except smsutil.SMSError as error:
+            app.toast(str(error), "bad", 5)
+            return
+        confirm(app, "Kirim SMS ke %s (%d karakter, %d SMS)?" % (value, len(text), smsutil.segments(text)),
+                lambda: app.job("Mengirim SMS", lambda: sms_send(app, value, text),
+                                then=lambda n: app.toast("SMS terkirim ke %s" % n, "good", 5)))
+
+    if number and smsutil.NUMBER_RE.match(re.sub(r"[\s\-().]", "", number)):
+        got_number(number)
+    else:
+        app.push(EditScreen("Nomor tujuan", "", got_number, None, 20, "Contoh: 0812xxxxxxx atau +62812xxxxxxx"))
 
 
 def sms_menu(app):
     def build(a):
         cache = request_cached_data(a, "_sms_cache", lambda: fetch_sms_inbox(a), max_age=15)
-        items = [Item("Muat ulang", lambda a: invalidate_cache(a, "_sms_cache"), value="")]
+        items = [Item("Tulis SMS baru", lambda a: sms_compose(a), value="",
+                      desc="Kirim SMS lewat modem LTE"),
+                 Item("Terkirim", lambda a: a.push(TextView("SMS terkirim", [
+                     "%s %s %s: %s" % ("OK " if h["ok"] else "ERR", h["time"][5:16].replace("T", " "),
+                                       h["number"], " ".join(h["text"].split())[:60])
+                     for h in smsutil.load_history(sms_history_path())] or ["(belum ada)"])), value=""),
+                 Item("Muat ulang", lambda a: invalidate_cache(a, "_sms_cache"), value="")]
         if cache is None:
             return items + [Item("Membaca SMS dari modem...", lambda a: None, enabled=False)]
         if cache[1] != 0:
@@ -4469,6 +4528,7 @@ def multiguna_tick(app):
             except RuntimeError as error:
                 app.log("ERR batas kecepatan: %s" % error)
         mg_notifications(app, data, clients)
+        sms_notifications(app)
     except Exception as error:  # noqa
         app.log("ERR multi-guna: %s" % error)
     finally:
@@ -4500,6 +4560,27 @@ def mg_notifications(app, data, clients):
                           % (mg.human_bytes(used), used * 100 // (quota * 1024 ** 3), quota), enabled):
                     app.notifier.sent["quota%d-%s" % (pct, month)] = float("inf")  # sekali per bulan
                 break
+
+
+def sms_notifications(app):
+    """Teruskan SMS masuk yang baru ke Telegram (sekali per pesan)."""
+    if app.demo or not app.cfg["notify_telegram"] or time.monotonic() < getattr(app, "_sms_notify_next", 0):
+        return
+    app._sms_notify_next = time.monotonic() + 60
+    try:
+        _rc, messages = fetch_sms_inbox(app)
+    except Exception:  # noqa
+        return
+    keys = {sms_key(m) for m in messages}
+    known = getattr(app, "_sms_notified", None)
+    if known is None:                      # pertama kali: jangan kirim ulang SMS lama
+        app._sms_notified = keys
+        return
+    for message in reversed(messages):
+        if sms_key(message) not in known:
+            app.notifier.notify("sms-" + sms_key(message), "✉️ SMS dari %s:\n%s" % (
+                message["number"], message["text"][:1500]), True)
+    app._sms_notified = known | keys
 
 
 def mg_host(app):
@@ -5460,6 +5541,14 @@ def control_lte(app):
 
 def control_sms(app, request):
     action = request.get("action", "list")
+    if action == "send":
+        try:
+            number = sms_send(app, request.get("number"), request.get("text"))
+        except smsutil.SMSError as error:
+            return {"ok": False, "error": str(error)}
+        return {"ok": True, "number": number}
+    if action == "sent":
+        return {"ok": True, "sent": smsutil.load_history(sms_history_path())[:30]}
     if action == "list":
         rc, messages = fetch_sms_inbox(app)
         invalidate_cache(app, "_sms_cache")

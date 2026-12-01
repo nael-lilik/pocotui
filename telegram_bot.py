@@ -562,6 +562,21 @@ def hid_command(text):
         return "❌ %s" % error
 
 
+def send_sms_command(text):
+    """/sendsms <nomor> <pesan>"""
+    import smsutil
+    parts = text.split(None, 2)
+    if len(parts) < 3:
+        return "Format: /sendsms <nomor> <pesan>\nContoh: /sendsms 08123456789 Halo, hotspot sudah nyala."
+    try:
+        number = smsutil.send(parts[1], parts[2])
+    except smsutil.SMSError as error:
+        smsutil.record(smsutil.history_path("/tmp"), parts[1], parts[2], False, str(error))
+        return "❌ %s" % error
+    smsutil.record(smsutil.history_path("/tmp"), number, smsutil.clean_text(parts[2]), True)
+    return "✅ SMS terkirim ke %s" % number
+
+
 def usage_report():
     import multiguna as mg
     summary = mg.UsageMeter().summary()
@@ -634,6 +649,8 @@ def handle(text):
         return run("bluetoothctl scan on 2>/dev/null; sleep 8; bluetoothctl devices 2>&1; bluetoothctl scan off 2>/dev/null", timeout=20).strip()[:4000] or "(no output)"
     if t in ("/blescan", "blescan", "/ble scan", "ble scan"):
         return run("bluetoothctl scan on 2>/dev/null; sleep 8; bluetoothctl devices 2>&1 | grep -i 'Device' ; bluetoothctl scan off 2>/dev/null", timeout=20).strip()[:4000] or "(no output)"
+    if t.startswith("/sendsms") or t.startswith("/kirimsms"):
+        return send_sms_command(text.strip())
     if t in ("/usage", "usage", "/kuota"):
         return usage_report()
     if t in ("/apps", "apps", "/server"):
@@ -648,7 +665,7 @@ def handle(text):
                 "/hotspot clients\n"
                 "/wifiscan\n/btscan\n/blescan\n"
                 "/containers\n/docker ps [-a] | images | stats --no-stream\n"
-                "/usage (pemakaian data)\n/apps (server & NAS)\n/remote (Tailscale)\n"
+                "/sendsms <nomor> <pesan>\n/usage (pemakaian data)\n/apps (server & NAS)\n/remote (Tailscale)\n"
                 "/sms\n/lte\n/iso (unduh ISO untuk USB installer)\n/type <teks> /key <tombol> /mouse (keyboard & mouse USB)\n/ask <q>\n/llm [on|off|auto]\n/help\n"
                 "Atau tanya bebas: baterai, suhu, internet, klien, LTE, IP, RAM.")
     # Pertanyaan umum dijawab lokal dulu; LLM hanya untuk yang tidak dikenali.
@@ -725,7 +742,7 @@ MENUS = {
 QUIET_PREFIXES = ("/key", "/mouse", "/llm")
 BOT_COMMANDS = [
     ("menu", "Menu tombol"), ("status", "Status perangkat"), ("hotspot", "Klien hotspot: /hotspot clients"),
-    ("lte", "Status modem LTE"), ("sms", "SMS terbaru"), ("iso", "Unduh/daftar ISO"),
+    ("lte", "Status modem LTE"), ("sms", "SMS terbaru"), ("sendsms", "Kirim SMS: /sendsms nomor pesan"), ("iso", "Unduh/daftar ISO"),
     ("type", "Ketik teks ke PC (keyboard USB)"), ("key", "Tekan tombol di PC"),
     ("mouse", "Gerak/klik mouse di PC"), ("usage", "Pemakaian data"), ("apps", "Server & NAS"),
     ("remote", "Akses jarak jauh"), ("help", "Bantuan"),
