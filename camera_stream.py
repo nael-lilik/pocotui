@@ -24,6 +24,74 @@ import pocotui
 
 pocotui.load_project_env()
 CAPTURE_LOCK = threading.Lock()
+
+
+class FrameHub:
+    """Satu proses tangkap gambar dibagikan ke semua viewer (dashboard, browser, Telegram sekaligus).
+    Kamera dinyalakan saat ada viewer pertama dan dimatikan 5 detik setelah viewer terakhir pergi."""
+
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.frame = None
+        self.seq = 0
+        self.error = None
+        self.viewers = 0
+        self.thread = None
+        self.config = None
+
+    def join(self):
+        with self.cond:
+            self.viewers += 1
+            if not self.thread or not self.thread.is_alive():
+                self.error, self.frame = None, None
+                self.thread = threading.Thread(target=self.capture, daemon=True)
+                self.thread.start()
+
+    def leave(self):
+        with self.cond:
+            self.viewers = max(0, self.viewers - 1)
+
+    def wait(self, after_seq, timeout):
+        """Frame yang lebih baru dari after_seq: (frame, galat)."""
+        deadline = time.monotonic() + timeout
+        with self.cond:
+            while self.seq <= after_seq and not self.error:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or (self.thread and not self.thread.is_alive() and self.seq <= after_seq):
+                    break
+                self.cond.wait(min(remaining, 1.0))
+            if self.seq > after_seq and self.frame:
+                return self.frame, None
+            return None, self.error or "tidak ada frame dari kamera"
+
+    def capture(self):
+        with CAPTURE_LOCK:
+            process, buffer, frame, error = open_capture(self.config)
+            idle_since = None
+            try:
+                while frame:
+                    with self.cond:
+                        self.frame, self.seq = frame, self.seq + 1
+                        self.cond.notify_all()
+                        viewers = self.viewers
+                    if viewers:
+                        idle_since = None
+                    elif idle_since is None:
+                        idle_since = time.monotonic()
+                    elif time.monotonic() - idle_since > 5:
+                        break                         # tidak ada yang menonton: matikan kamera
+                    frame = read_jpeg_frame(process, buffer, 10)
+                if not frame and not error and process and process.poll() is not None:
+                    error = "proses kamera berhenti"
+            finally:
+                stop_capture(process)
+                with self.cond:
+                    self.error = error if error else (None if self.seq else "tidak ada frame dari kamera")
+                    self.frame = None
+                    self.cond.notify_all()
+
+
+HUB = FrameHub()
 BOUNDARY = "pocotui-frame"
 
 
@@ -200,6 +268,7 @@ class CameraServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 
 def handler_for(config):
+    HUB.config = config
     class Handler(http.server.BaseHTTPRequestHandler):
         timeout = 30
         server_version = "POCO-TUI-Camera"
@@ -273,14 +342,15 @@ def handler_for(config):
             self.wfile.write(data)
 
         def send_snapshot(self):
-            if not CAPTURE_LOCK.acquire(blocking=False):
-                self.send_error(503, "Kamera sedang digunakan oleh viewer lain")
-                return
-            process, _buffer, frame, error = open_capture(config)
+            HUB.join()
             try:
-                if not frame:
-                    self.send_error(503, ("Kamera gagal: %s" % error)[:300])
-                    return
+                frame, error = HUB.wait(0, 20)
+            finally:
+                HUB.leave()
+            if not frame:
+                self.send_error(503, ("Kamera gagal: %s" % error)[:300])
+                return
+            try:
                 self.send_response(200)
                 self.send_header("Content-Type", "image/jpeg")
                 self.send_header("Content-Length", str(len(frame)))
@@ -289,16 +359,11 @@ def handler_for(config):
                 self.wfile.write(frame)
             except (BrokenPipeError, ConnectionResetError):
                 return
-            finally:
-                stop_capture(process)
-                CAPTURE_LOCK.release()
 
         def send_stream(self):
-            if not CAPTURE_LOCK.acquire(blocking=False):
-                self.send_error(503, "Kamera hanya mendukung satu viewer aktif")
-                return
-            process, buffer, frame, error = open_capture(config)
+            HUB.join()
             try:
+                frame, error = HUB.wait(0, 20)
                 if not frame:
                     self.send_error(503, ("Kamera gagal: %s" % error)[:300])
                     return
@@ -307,18 +372,19 @@ def handler_for(config):
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Connection", "close")
                 self.end_headers()
+                seq = HUB.seq
                 while frame:
                     self.wfile.write(
                         ("--%s\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n"
                          % (BOUNDARY, len(frame))).encode() + frame + b"\r\n"
                     )
                     self.wfile.flush()
-                    frame = read_jpeg_frame(process, buffer, 10)
+                    frame, _error = HUB.wait(seq, 10)
+                    seq = HUB.seq
             except (BrokenPipeError, ConnectionResetError, OSError):
                 return
             finally:
-                stop_capture(process)
-                CAPTURE_LOCK.release()
+                HUB.leave()
 
     return Handler
 
