@@ -487,7 +487,140 @@ def action(request, success):
 
 
 SETTINGS_SECTIONS = ["WiFi", "Jaringan", "Klien", "SMS & LTE", "Sistem & daya", "Webcam", "USB installer",
-                     "Keyboard & mouse", "Update", "Log"]
+                     "Keyboard & mouse", "Multi-guna", "Update", "Log"]
+
+
+def mg_bytes(n):
+    n = float(n or 0)
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return "%d %s" % (n, unit) if unit == "B" else "%.1f %s" % (n, unit)
+        n /= 1024.0
+
+
+def mg_limit_label(kbit):
+    return "tanpa batas" if not kbit else ("%g Mbps" % (kbit / 1024.0) if kbit >= 1024 else "%d kbps" % kbit)
+
+
+def render_mg_tab(busy, status):
+    """Smart router, server & NAS, monitoring & akses jarak jauh."""
+    info = control({"cmd": "mg", "action": "status"}, timeout=40)
+    if not info.get("ok"):
+        st.warning(info.get("error", "Gagal membaca status multi-guna"))
+        return
+    cfg = status["config"]
+
+    st.markdown("#### 🛡️ Smart router")
+    ad = info["adblock"]
+    c1, c2 = st.columns([3, 2])
+    enable = c1.toggle("Blokir iklan & pelacak (DNS, semua klien hotspot)", ad["enabled"], disabled=busy)
+    if enable != ad["enabled"]:
+        action({"cmd": "mg", "action": "adblock", "enable": enable},
+               "Blokir iklan %s (hotspot dimulai ulang)." % ("aktif" if enable else "mati"))
+    if c2.button("Perbarui daftar blokir", disabled=busy, use_container_width=True):
+        action({"cmd": "mg", "action": "adblock_update"}, "Daftar blokir sedang diunduh.")
+    st.caption("%d domain diblokir%s" % (ad["domains"], " · diperbarui %s" % time.strftime(
+        "%d %b %H:%M", time.localtime(ad["updated"])) if ad.get("updated") else ""))
+
+    st.markdown("**Batas kecepatan per klien** (unduh & unggah)")
+    clients = [c for c in status.get("clients") or [] if c.get("mac")]
+    limits, choices = info["limits"], info["limit_choices"]
+    if not clients and not limits:
+        st.caption("Belum ada klien terhubung.")
+    known = set()
+    for client in clients:
+        mac = client["mac"].lower()
+        known.add(mac)
+        current = limits.get(mac, 0)
+        c1, c2 = st.columns([3, 2])
+        c1.markdown("%s  \n`%s` %s" % (client.get("name") or "(tanpa nama)", mac, client.get("ip") or ""))
+        pick = c2.selectbox("Batas", choices, index=choices.index(current) if current in choices else 0,
+                            format_func=mg_limit_label, key="lim-" + mac, label_visibility="collapsed")
+        if pick != current:
+            action({"cmd": "mg", "action": "limit", "mac": mac, "kbit": pick}, "Batas kecepatan disimpan.")
+    for mac, kbit in sorted(limits.items()):
+        if mac not in known:
+            c1, c2 = st.columns([3, 2])
+            c1.markdown("`%s` (tidak terhubung) · %s" % (mac, mg_limit_label(kbit)))
+            if c2.button("Hapus batas", key="unlim-" + mac, use_container_width=True):
+                action({"cmd": "mg", "action": "limit", "mac": mac, "kbit": 0}, "Batas dihapus.")
+
+    st.markdown("#### 🗄️ Server & NAS")
+    if info.get("apps_error"):
+        st.warning("Container: %s" % info["apps_error"])
+    for item in info["apps"]:
+        state = item["state"]
+        badge = {"running": "🟢 berjalan", "stopped": "⚪ berhenti", "none": "· belum dipasang"}[state]
+        with st.container(border=True):
+            c1, c2 = st.columns([3, 2])
+            c1.markdown("**%s** — %s  \n%s" % (item["name"], badge, item["desc"]))
+            if state == "running":
+                c1.markdown("Buka: `%s`" % item["url"])
+            if item.get("note"):
+                c1.caption(item["note"])
+            key = item["key"]
+            if state == "none":
+                if c2.button("Pasang", key="app-i-" + key, type="primary", disabled=busy, use_container_width=True):
+                    action({"cmd": "mg", "action": "app", "key": key, "op": "install"},
+                           "Memasang %s (unduh image bisa beberapa menit)." % item["name"])
+            else:
+                op = "stop" if state == "running" else "start"
+                if c2.button("Hentikan" if op == "stop" else "Jalankan", key="app-s-" + key, disabled=busy,
+                             use_container_width=True):
+                    action({"cmd": "mg", "action": "app", "key": key, "op": op}, "Perintah dikirim.")
+                if c2.button("Hapus app (data tetap)", key="app-r-" + key, disabled=busy, use_container_width=True):
+                    action({"cmd": "mg", "action": "app", "key": key, "op": "remove"}, "App dihapus; data tetap.")
+    st.caption("Folder bersama untuk file share, Samba, Syncthing, dan media: /var/lib/pocotui/share")
+
+    st.markdown("#### 📊 Pemakaian data & notifikasi")
+    usage = info["usage"]
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Hari ini", mg_bytes(sum(usage["today"])), "↓%s ↑%s" % tuple(mg_bytes(v) for v in usage["today"]),
+              delta_color="off")
+    month = sum(usage["month"])
+    quota = info["quota_gb"]
+    c2.metric("Bulan ini", mg_bytes(month), "%d%% dari %d GB" % (month * 100 // (quota * 1024 ** 3), quota)
+              if quota else "tanpa kuota", delta_color="off")
+    if usage["days"]:
+        import pandas as pd
+        frame = pd.DataFrame([{"Tanggal": d[5:], "Unduh (MB)": rx / 1048576, "Unggah (MB)": tx / 1048576}
+                              for d, rx, tx in usage["days"]]).set_index("Tanggal")
+        st.bar_chart(frame, stack=True, height=220)
+    quotas = status["options"].get("quota") or [0, 5, 10, 20, 30, 50, 100, 200]
+    c1, c2 = st.columns(2)
+    q = c1.selectbox("Kuota bulanan", quotas, index=quotas.index(quota) if quota in quotas else 0,
+                     format_func=lambda v: "tanpa kuota" if not v else "%d GB" % v)
+    if q != quota:
+        action({"cmd": "set", "values": {"data_quota_gb": q}}, "Kuota disimpan.")
+    notify = c2.toggle("Notifikasi Telegram (baterai, error, perangkat baru, kuota, update)", info["notify"])
+    if notify != info["notify"]:
+        action({"cmd": "set", "values": {"notify_telegram": notify}}, "Disimpan.")
+
+    st.markdown("#### 🌐 Akses jarak jauh (Tailscale)")
+    ts = info["tailscale"]
+    if not ts.get("installed"):
+        st.info("Tailscale belum terpasang. Di perangkat: `apk add tailscale && rc-update add tailscale && "
+                "rc-service tailscale start`. Bekerja walau LTE di belakang CGNAT (tanpa port forward).")
+        return
+    if ts.get("running"):
+        st.success("Terhubung sebagai **%s** · IP `%s`" % (ts.get("name") or "-", ts.get("ip") or "-"))
+        c1, c2 = st.columns(2)
+        if c1.button("Jadikan exit node", disabled=ts.get("exit_node"), use_container_width=True):
+            show_result(control({"cmd": "mg", "action": "tailscale_up", "exit_node": True}, timeout=40),
+                        "Exit node diiklankan; setujui di admin console Tailscale.")
+            st.rerun()
+        if c2.button("Putuskan Tailscale", use_container_width=True):
+            action({"cmd": "mg", "action": "tailscale_down"}, "Tailscale diputus.")
+    else:
+        if st.button("Hubungkan Tailscale", type="primary"):
+            result = control({"cmd": "mg", "action": "tailscale_up"}, timeout=40)
+            st.session_state["ts_result"] = result
+        result = st.session_state.get("ts_result")
+        if result:
+            if result.get("auth_url"):
+                st.info("Login di: %s" % result["auth_url"])
+            elif not result.get("ok"):
+                st.error(result.get("error", "gagal"))
 
 
 def render_settings():
@@ -689,6 +822,9 @@ def render_settings():
     if section == "Log":
         render_log_tab()
 
+    if section == "Multi-guna":
+        render_mg_tab(busy, status)
+
 
 def render_modem_tab():
     lte = control({"cmd": "lte"})
@@ -744,6 +880,13 @@ def render_update_tab(busy):
         st.warning(info.get("error", "Gagal membaca info update"))
         return
     st.metric("Versi terpasang", info["version"])
+    status = control({"cmd": "status"})
+    cfg = status.get("config") or {}
+    if status.get("ok") and "auto_update" in cfg:
+        auto = st.toggle("Update otomatis berkala (cek tiap jam, pasang, lalu program dimulai ulang)",
+                         cfg["auto_update"])
+        if auto != cfg["auto_update"]:
+            action({"cmd": "set", "values": {"auto_update": auto}}, "Pengaturan update otomatis disimpan.")
     if not info["installed"]:
         st.info("Auto-update belum dipasang. Di perangkat, dari folder clone Git: "
                 "`sudo ./install.sh --auto-update`.")

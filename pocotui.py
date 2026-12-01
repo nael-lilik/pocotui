@@ -66,6 +66,7 @@ except ImportError:
     from pocotui_env import load_project_env
 
 load_project_env()
+import multiguna as mg  # noqa: E402  (butuh .env sudah dimuat)
 APN = os.environ.get("APN", "")
 GPS_ENABLED_VALUE = os.environ.get("GPS_ENABLED", "1").strip().lower()
 if GPS_ENABLED_VALUE not in ("1", "true", "yes", "on", "0", "false", "no", "off"):
@@ -710,7 +711,13 @@ DEFAULTS = dict(
     captive_portal=False,
     top_margin=2,                       # baris kosong di atas layar TUI (sebelumnya tetap 12)
     camera_user="", camera_password="",  # kosong = pakai CAMERA_USER/CAMERA_PASSWORD di .env
+    adblock=False,                      # blokir iklan lewat DNS hotspot
+    speed_limits={},                    # MAC -> kbit/s (unduh & unggah)
+    data_quota_gb=0,                    # kuota bulanan upstream; 0 = tanpa kuota
+    notify_telegram=True,               # notifikasi penting ke chat bot Telegram
+    auto_update=True,                   # TUI juga memeriksa update tiap jam (cadangan cron/timer)
 )
+QUOTA_CHOICES = [0, 5, 10, 20, 30, 50, 100, 200]
 
 
 class Config:
@@ -720,6 +727,7 @@ class Config:
         self.d = dict(DEFAULTS)
         self.d["dns"] = list(DEFAULTS["dns"])
         self.d["blocked"] = []
+        self.d["speed_limits"] = {}
         try:
             with open(path) as f:
                 self.d.update(json.load(f))
@@ -1324,6 +1332,7 @@ class Hotspot:
             "log-dhcp",
         ]
         lines += ["server=%s" % d for d in self.cfg["dns"]]
+        lines += mg.dnsmasq_lines(self.cfg["adblock"])
         with open("%s/dnsmasq.conf" % RUN, "w") as f:
             f.write("\n".join(lines) + "\n")
 
@@ -1658,6 +1667,10 @@ class Hotspot:
                     pass
         sh("pkill -f '%s/hostapd.conf'" % RUN)
         time.sleep(0.4)
+        try:
+            self.app.limiter.clear(ap)          # aturan tc batas kecepatan klien
+        except Exception:  # noqa
+            pass
         self.fw_clear(ap)
         self.clear_client_route(ap)
         self.active_upstream = None
@@ -3966,6 +3979,29 @@ def find_updater():
     return None
 
 
+def auto_update_run(app):
+    """Pemeriksaan berkala: pasang update bila ada; TUI restart sendiri lewat penanda restart.
+    update.sh memakai flock, jadi aman bila timer/cron sistem juga berjalan."""
+    updater = find_updater()
+    if not updater:
+        return
+    app.auto_update_running = True
+
+    def run():
+        try:
+            rc, out = sh(updater, timeout=900)
+            if rc:
+                app.log("auto-update gagal: %s" % (out.splitlines()[-1][-120:] if out else rc))
+            elif "update selesai" in out:
+                app.log("auto-update: versi baru terpasang; TUI akan dimulai ulang")
+                app.post(lambda: request_update_restart(app))
+                app.notifier.notify("update", "✅ Versi baru terpasang; program dimulai ulang.",
+                                    app.cfg["notify_telegram"])
+        finally:
+            app.auto_update_running = False
+    threading.Thread(target=run, daemon=True).start()
+
+
 def restart_flag_path():
     return os.path.join(RUN, "restart-requested")
 
@@ -4061,6 +4097,9 @@ def update_menu(app):
                 Item("Versi terpasang", lambda a: None, value=VERSION),
             ]
         items = [
+            Item("Update otomatis berkala", lambda a: toggle(a, "auto_update", note=False),
+                 value="ON (tiap jam)" if a.cfg["auto_update"] else "mati",
+                 desc="Cek & pasang update tiap jam, lalu program dimulai ulang"),
             Item("Cek update", lambda a: run_updater(a, ["--check"], "Cek update", 60)),
             Item("Update sekarang", lambda a: confirm(
                 a, "Pasang update sekarang? (hotspot tetap jalan)",
@@ -4393,6 +4432,325 @@ def sms_value(app):
     return "%d baru" % unread if unread else ""
 
 
+# ----------------------------------------------------------------------------
+# Multi-guna: smart router, server & NAS, monitoring & akses jarak jauh
+# ----------------------------------------------------------------------------
+def multiguna_tick(app):
+    """Tiap 30 dtk (thread latar): pemakaian data, batas kecepatan, notifikasi."""
+    try:
+        data = app.stats.d or {}
+        upif = app.hs.active_upstream or data.get("upif")
+        counters = net_counters().get(upif) if upif else None
+        app.usage.update(upif if counters else None, *(counters or (0, 0)))
+        clients = [c for c in (data.get("clients") or []) if isinstance(c, dict)]
+        if app.hs.state == "on" and app.hs.ap and not app.demo:
+            try:
+                applied = app.limiter.sync(app.hs.ap, app.cfg["speed_limits"], clients)
+                if applied is not None and applied:
+                    app.log("batas kecepatan diterapkan: %d klien" % len(applied))
+            except RuntimeError as error:
+                app.log("ERR batas kecepatan: %s" % error)
+        mg_notifications(app, data, clients)
+    except Exception as error:  # noqa
+        app.log("ERR multi-guna: %s" % error)
+    finally:
+        app.mg_running = False
+
+
+def mg_notifications(app, data, clients):
+    enabled = app.cfg["notify_telegram"] and not app.demo
+    notify = app.notifier.notify
+    # Baterai lemah sudah diperingatkan bot Telegram (self_check): tidak diduplikasi di sini.
+    if app.hs.state == "error":
+        notify("hotspot", "⚠️ Hotspot error: %s" % (app.hs.error or "?"), enabled)
+    macs = {c.get("mac") for c in clients if c.get("mac")}
+    if app.mg_seen is None or app.hs.state != "on":
+        app.mg_seen = macs                     # awal/hotspot mati: jangan banjiri notifikasi
+    else:
+        for client in clients:
+            if client.get("mac") and client["mac"] not in app.mg_seen:
+                notify("client-" + client["mac"], "📱 Perangkat terhubung: %s (%s)" % (
+                    client.get("name") or "tanpa nama", client.get("ip") or client["mac"]), enabled)
+        app.mg_seen |= macs
+    quota = app.cfg["data_quota_gb"]
+    if quota:
+        used = sum(app.usage.summary()["month"])
+        month = time.strftime("%Y-%m")
+        for pct in (100, 80):
+            if used >= quota * pct / 100.0 * 1024 ** 3:
+                if notify("quota%d-%s" % (pct, month), "📊 Pemakaian data bulan ini %s (%d%% dari kuota %d GB)."
+                          % (mg.human_bytes(used), used * 100 // (quota * 1024 ** 3), quota), enabled):
+                    app.notifier.sent["quota%d-%s" % (pct, month)] = float("inf")  # sekali per bulan
+                break
+
+
+def mg_host(app):
+    return app.hs.gw() if app.hs.state == "on" else "IP-HP"
+
+
+def mg_apps(app, fresh=False):
+    """Status container dari cache (podman lambat); disegarkan di latar."""
+    states, error, at = app.mg_apps
+    if fresh or time.monotonic() - at > 15:
+        def refresh():
+            app.mg_apps = mg.apps_status() + (time.monotonic(),)
+        if fresh:
+            refresh()
+            states, error, _ = app.mg_apps
+        else:
+            app.mg_apps = (states, error, time.monotonic())
+            threading.Thread(target=refresh, daemon=True).start()
+    return states, error
+
+
+def mg_adblock_update(app, then=None):
+    def fn():
+        if app.demo:
+            time.sleep(1)
+            return 123456
+        return mg.adblock_update()
+
+    def done(count):
+        app.log("daftar blokir iklan: %d domain" % count)
+        app.toast("Daftar blokir: %d domain" % count, "good", 5)
+        if then:
+            then(count)
+    app.job("Mengunduh daftar blokir iklan", fn, then=done)
+
+
+def mg_set_adblock(app, enable):
+    def apply(_=None):
+        set_cfg(app, "adblock", enable, note=False)
+        if app.hs.state == "on":
+            restart_hotspot(app)               # dnsmasq memuat daftar saat start
+    if enable and not mg.adblock_status()["ready"] and not app.demo:
+        mg_adblock_update(app, then=apply)
+    else:
+        apply()
+
+
+def mg_app_action(app, key, action):
+    labels = {"install": "Memasang", "start": "Menjalankan", "stop": "Menghentikan", "remove": "Menghapus"}
+
+    def fn():
+        if app.demo:
+            time.sleep(1)
+            return True
+        return mg.app_action(key, action)
+
+    def done(_):
+        mg_apps(app, fresh=not app.demo)
+        app.toast("%s: %s selesai" % (mg.CATALOG[key]["name"], action), "good", 4)
+    app.job("%s %s" % (labels[action], mg.CATALOG[key]["name"]), fn, then=done)
+
+
+def mg_set_limit(app, mac, kbit):
+    limits = dict(app.cfg["speed_limits"])
+    if kbit:
+        limits[mac] = kbit
+    else:
+        limits.pop(mac, None)
+    set_cfg(app, "speed_limits", limits, note=False)
+    app.limiter.applied = None
+    app.mg_next = 0                            # terapkan di tick berikutnya
+
+
+def usage_lines(app):
+    summary = app.usage.summary()
+    quota = app.cfg["data_quota_gb"]
+    month = sum(summary["month"])
+    lines = ["", "  Hari ini   ↓ %s  ↑ %s" % tuple(mg.human_bytes(v) for v in summary["today"]),
+             "  Bulan ini  ↓ %s  ↑ %s" % tuple(mg.human_bytes(v) for v in summary["month"])]
+    if quota:
+        lines.append("  Kuota      %s / %d GB (%d%%)" % (mg.human_bytes(month), quota,
+                                                     month * 100 // (quota * 1024 ** 3)))
+    lines += ["", "  14 hari terakhir:"]
+    peak = max([rx + tx for _, rx, tx in summary["days"]] or [1]) or 1
+    for day, rx, tx in reversed(summary["days"]):
+        bar = "█" * max(1, int((rx + tx) * 16 / peak)) if rx + tx else ""
+        lines.append("  %s %-16s %s" % (day[5:], bar, mg.human_bytes(rx + tx)))
+    lines += ["", "  Dihitung dari interface upstream (LTE/WiFi)."]
+    return lines
+
+
+def limits_menu(app):
+    def pick(a, client):
+        mac = client["mac"]
+        current = a.cfg["speed_limits"].get(mac, 0)
+        a.push(chooser(a, "Batas %s" % (client.get("name") or mac),
+                       [(mg.limit_label(k), k) for k in mg.LIMIT_CHOICES], current,
+                       lambda k: mg_set_limit(a, mac, k)))
+
+    def build(a):
+        clients = [c for c in ((a.stats.d or {}).get("clients") or []) if isinstance(c, dict) and c.get("mac")]
+        items = [Item("%s" % (c.get("name") or c.get("ip") or c["mac"]), lambda a, c=c: pick(a, c),
+                      value=mg.limit_label(a.cfg["speed_limits"].get(c["mac"], 0)),
+                      desc="%s · %s" % (c.get("ip") or "", c["mac"])) for c in clients]
+        known = {c["mac"] for c in clients}
+        for mac, kbit in sorted(a.cfg["speed_limits"].items()):
+            if mac not in known:
+                items.append(Item(mac, lambda a, m=mac: mg_set_limit(a, m, 0), value=mg.limit_label(kbit),
+                                  desc="Tidak terhubung · tekan untuk hapus batas"))
+        if not items:
+            items.append(Item("Belum ada klien terhubung", lambda a: None))
+        return items
+    return MenuScreen("Batas kecepatan klien", build)
+
+
+def app_menu(app, key):
+    spec = mg.CATALOG[key]
+
+    def build(a):
+        state = mg_apps(a)[0].get(key, "none")
+        info = mg.app_info(key, mg_host(a))
+        items = [Item("Status", lambda a: None, value={"running": "BERJALAN", "stopped": "berhenti",
+                                                       "none": "belum dipasang"}[state]),
+                 Item("Alamat", lambda a: None, value=info["url"])]
+        if state == "none":
+            items.append(Item("Pasang & jalankan", lambda a: mg_app_action(a, key, "install"),
+                              desc="Unduh image (butuh internet, bisa beberapa menit)"))
+        else:
+            if state == "running":
+                items.append(Item("Hentikan", lambda a: mg_app_action(a, key, "stop")))
+            else:
+                items.append(Item("Jalankan", lambda a: mg_app_action(a, key, "start")))
+            items.append(Item("Perbarui (unduh ulang image)", lambda a: mg_app_action(a, key, "install")))
+            items.append(Item("Hapus app (data tetap)", lambda a: confirm(
+                a, "Hapus %s? Data & folder bersama tetap ada" % spec["name"],
+                lambda: mg_app_action(a, key, "remove")), danger=True))
+        items.append(Item("Info", lambda a: a.push(TextView(spec["name"], [
+            "", "  " + spec["desc"], "", "  Buka: " + info["url"]] +
+            (["", "  " + info["note"]] if info["note"] else []) +
+            ["", "  Folder bersama: " + mg.SHARE_DIR,
+             "  Data app: %s/%s" % (mg.APPS_DIR, key)]))))
+        return items
+    return MenuScreen(spec["name"], build)
+
+
+def tailscale_menu(app):
+    def connect(a, exit_node=False):
+        def done(result):
+            if result.get("auth_url"):
+                a.push(TextView("Login Tailscale", [
+                    "", "  Buka alamat ini di HP/PC lain untuk login:", "",
+                    "  " + result["auth_url"], "",
+                    "  Setelah login, Poco F1 bisa diakses dari mana saja",
+                    "  lewat IP Tailscale (SSH, dashboard, app server)."]))
+            else:
+                a.toast("Tailscale terhubung: %s" % (result.get("ip") or ""), "good", 5)
+        a.job("Menghubungkan Tailscale", lambda: mg.tailscale_up(exit_node), then=done)
+
+    def build(a):
+        st = mg.tailscale_status() if not a.demo else {"installed": False}
+        if not st.get("installed"):
+            return [Item("Tailscale belum terpasang", lambda a: a.push(TextView("Tailscale", [
+                "", "  Akses jarak jauh tanpa port forward (jalan",
+                "  walau LTE di belakang CGNAT operator).", "",
+                "  Pasang:  apk add tailscale",
+                "           rc-update add tailscale; rc-service tailscale start",
+                "  Lalu kembali ke menu ini dan pilih Hubungkan."])))]
+        items = [Item("Status", lambda a: None, value="TERHUBUNG" if st.get("running") else (st.get("state") or "mati")),
+                 Item("IP Tailscale", lambda a: None, value=st.get("ip") or "-")]
+        if st.get("running"):
+            items.append(Item("Jadikan exit node (internet lewat HP ini)", lambda a: connect(a, True),
+                              value="ON" if st.get("exit_node") else ""))
+            items.append(Item("Putuskan", lambda a: a.job("Memutus Tailscale", mg.tailscale_down), danger=True))
+        else:
+            items.append(Item("Hubungkan", lambda a: connect(a)))
+        return items
+    return MenuScreen("Akses jarak jauh", build)
+
+
+def multiguna_menu(app):
+    def build(a):
+        ad = mg.adblock_status()
+        states, error = mg_apps(a)
+        items = [
+            Section("Smart router"),
+            Item("Blokir iklan (DNS)", lambda a: mg_set_adblock(a, not a.cfg["adblock"]),
+                 value="ON · %d domain" % ad["domains"] if a.cfg["adblock"] else "mati",
+                 desc="Iklan & pelacak diblokir untuk semua klien hotspot"),
+            Item("Perbarui daftar blokir", lambda a: mg_adblock_update(a),
+                 desc="Unduh daftar terbaru (StevenBlack hosts)"),
+            Item("Batas kecepatan klien", lambda a: a.push(limits_menu(a)),
+                 value="%d klien" % len(a.cfg["speed_limits"]) if a.cfg["speed_limits"] else "",
+                 desc="Batasi unduh/unggah per perangkat"),
+            Section("Server & NAS"),
+        ]
+        for key, spec in mg.CATALOG.items():
+            items.append(Item(spec["name"], lambda a, k=key: a.push(app_menu(a, k)),
+                              value={"running": "BERJALAN", "stopped": "berhenti"}.get(states.get(key), ""),
+                              desc=spec["desc"]))
+        if error:
+            items.append(Item("Container", lambda a: None, value=error.splitlines()[-1][:38],
+                              desc=error.splitlines()[-1][:90]))
+        items += [
+            Section("Monitoring & remote"),
+            Item("Pemakaian data", lambda a: a.push(TextView("Pemakaian data", usage_lines(a)))),
+            Item("Kuota bulanan", lambda a: a.push(chooser(
+                a, "Kuota data per bulan", [("tanpa kuota" if q == 0 else "%d GB" % q, q) for q in QUOTA_CHOICES],
+                a.cfg["data_quota_gb"], lambda q: set_cfg(a, "data_quota_gb", q, note=False))),
+                value="%d GB" % a.cfg["data_quota_gb"] if a.cfg["data_quota_gb"] else "-",
+                desc="Notifikasi saat 80% dan 100% terpakai"),
+            Item("Notifikasi Telegram", lambda a: toggle(a, "notify_telegram", note=False),
+                 value="ON" if a.cfg["notify_telegram"] else "mati",
+                 desc="Baterai lemah, hotspot error, perangkat baru, kuota"),
+            Item("Akses jarak jauh (Tailscale)", lambda a: a.push(tailscale_menu(a)),
+                 desc="Akses HP & app server dari mana saja"),
+        ]
+        return items
+    return MenuScreen("Multi-guna", build)
+
+
+def control_mg(app, request):
+    """Dashboard: status & aksi fitur multi-guna (berjalan di thread koneksi)."""
+    action = request.get("action", "status")
+    if action == "status":
+        states, error = mg_apps(app, fresh=not app.demo)
+        host = mg_host(app)
+        apps = [dict(mg.app_info(k, host), state=states.get(k, "none")) for k in mg.CATALOG]
+        ad = mg.adblock_status()
+        ad["enabled"] = app.cfg["adblock"]
+        return {"ok": True, "adblock": ad, "apps": apps, "apps_error": error,
+                "usage": app.usage.summary(), "quota_gb": app.cfg["data_quota_gb"],
+                "notify": app.cfg["notify_telegram"],
+                "limits": dict(app.cfg["speed_limits"]), "limit_choices": mg.LIMIT_CHOICES,
+                "tailscale": mg.tailscale_status() if not app.demo else {"installed": False}}
+    if action == "limit":
+        mac = str(request.get("mac", "")).lower()
+        kbit = request.get("kbit")
+        if not re.fullmatch(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}", mac) or kbit not in mg.LIMIT_CHOICES:
+            return {"ok": False, "error": "MAC atau batas tidak valid"}
+        app.post(lambda: mg_set_limit(app, mac, kbit))
+        return {"ok": True}
+    if action == "tailscale_up":
+        try:
+            return dict(mg.tailscale_up(bool(request.get("exit_node"))), ok=True)
+        except RuntimeError as error:
+            return {"ok": False, "error": str(error)}
+    if action == "tailscale_down":
+        try:
+            mg.tailscale_down()
+            return {"ok": True}
+        except RuntimeError as error:
+            return {"ok": False, "error": str(error)}
+    if app.busy:
+        return {"ok": False, "error": "sedang sibuk: %s" % app.busy}
+    if action == "adblock":
+        app.post(lambda: mg_set_adblock(app, bool(request.get("enable"))))
+        return {"ok": True}
+    if action == "adblock_update":
+        app.post(lambda: mg_adblock_update(app))
+        return {"ok": True}
+    if action == "app":
+        key, op = request.get("key"), request.get("op")
+        if key not in mg.CATALOG or op not in ("install", "start", "stop", "remove"):
+            return {"ok": False, "error": "app/aksi tidak dikenal"}
+        app.post(lambda: mg_app_action(app, key, op))
+        return {"ok": True}
+    return {"ok": False, "error": "aksi tidak dikenal"}
+
+
 def main_menu(app):
     def build(a):
         n = len((a.stats.d or {}).get("clients") or [])
@@ -4414,6 +4772,8 @@ def main_menu(app):
             Item("Keyboard & mouse USB", lambda a: a.push(hid_menu(a)),
                  value=lambda a: "AKTIF" if hid_status(a).get("active") else "",
                  desc="HP sebagai keyboard/mouse untuk PC (juga di BIOS)"),
+            Item("Multi-guna", lambda a: a.push(multiguna_menu(a)),
+                 desc="Blokir iklan, batas kecepatan, server/NAS, kuota, remote"),
             Item("Monitoring & layanan", lambda a: a.push(services_menu(a)),
                  desc="LTE, GPS, webcam, dashboard web, Snort/Suricata"),
             Section("Sistem"),
@@ -4802,6 +5162,10 @@ CONTROL_SETTINGS = {
     "theme": (_choice(None), False, lambda app, v: app.init_colors()),   # diisi setelah THEMES
     "camera_user": (_text(lambda t: val_camera_user(t)), False, None),
     "camera_password": (_text(lambda t: val_camera_password(t)), False, None),
+    "adblock": (_boolean, True, None),
+    "data_quota_gb": (_choice(QUOTA_CHOICES), False, None),
+    "notify_telegram": (_boolean, False, None),
+    "auto_update": (_boolean, False, None),
 }
 SECRET_SETTINGS = ("psk", "camera_password")
 
@@ -4832,7 +5196,7 @@ def control_status(app):
         "clients": [{k: c.get(k) for k in ("mac", "ip", "name", "sig", "t")}
                     for c in clients if isinstance(c, dict)],
         "options": {
-            "channels": CHANNELS, "max_clients": [1, 2, 4, 8, 16, 32], "subnets": SUBNETS,
+            "channels": CHANNELS, "quota": QUOTA_CHOICES, "max_clients": [1, 2, 4, 8, 16, 32], "subnets": SUBNETS,
             "dns": [{"name": n, "servers": v} for n, v in DNS_PRESETS],
             "upstream": ["auto"] + upstream_candidates(app),
             "themes": list(THEMES), "brightness": [5, 10, 20, 40, 60, 80, 100],
@@ -5064,7 +5428,7 @@ def control_power(app, action, confirm):
 
 
 # Dijalankan di thread koneksi (bukan thread utama) karena bisa lambat: mmcli, git fetch.
-CONTROL_BACKGROUND = {"log", "lte", "sms", "update_check", "update_info", "hid"}
+CONTROL_BACKGROUND = {"log", "lte", "sms", "update_check", "update_info", "hid", "mg"}
 
 
 def control_usb(app, request):
@@ -5133,6 +5497,8 @@ def control_hid(app, request):
 
 def control_dispatch(app, request):
     cmd = request.get("cmd")
+    if cmd == "mg":
+        return control_mg(app, request)
     if cmd == "hid":
         return control_hid(app, request)
     if cmd == "hid_toggle":
@@ -5327,6 +5693,16 @@ class App:
         self.kiosk_requested = False
         self.kiosk_proc = None
         self.restart_requested = False
+        self.limiter = mg.SpeedLimiter()
+        usage_file = mg.USAGE_FILE if os.geteuid() == 0 and not self.demo else os.path.join(RUN, "usage.json")
+        self.usage = mg.UsageMeter(usage_file)
+        self.notifier = mg.Notifier()
+        self.mg_running = False
+        self.mg_next = 0.0
+        self.mg_seen = None
+        self.mg_apps = ({}, None, 0.0)
+        self.auto_update_next = time.monotonic() + 600      # pertama 10 menit setelah mulai
+        self.auto_update_running = False
         self.logbuf = collections.deque(maxlen=300)
         self.display = Display(self.demo)
         self.hs = Hotspot(self)
@@ -5721,6 +6097,14 @@ class App:
 
     def tick(self):
         now = time.time()
+        if (self.cfg["auto_update"] and not self.demo and not self.auto_update_running
+                and time.monotonic() >= self.auto_update_next):
+            self.auto_update_next = time.monotonic() + 3600
+            auto_update_run(self)
+        if time.monotonic() >= self.mg_next and not self.mg_running:
+            self.mg_next = time.monotonic() + 30
+            self.mg_running = True
+            threading.Thread(target=multiguna_tick, args=(self,), daemon=True).start()
         if self.kiosk_proc:
             self.last_input = now                 # jangan matikan layar saat kiosk tampil
         if self.toast_msg and now > self.toast_msg[2]:
@@ -5979,6 +6363,10 @@ class App:
         scr.refresh()
 
     def shutdown(self):
+        try:
+            self.usage.save()
+        except Exception:  # noqa
+            pass
         proc = getattr(self, "kiosk_proc", None)
         if proc and proc.poll() is None:
             proc.terminate()

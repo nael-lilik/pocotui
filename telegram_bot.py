@@ -562,6 +562,37 @@ def hid_command(text):
         return "❌ %s" % error
 
 
+def usage_report():
+    import multiguna as mg
+    summary = mg.UsageMeter().summary()
+    lines = ["📊 Pemakaian data",
+             "Hari ini: ↓%s ↑%s" % tuple(mg.human_bytes(v) for v in summary["today"]),
+             "Bulan ini: ↓%s ↑%s" % tuple(mg.human_bytes(v) for v in summary["month"]), ""]
+    lines += ["%s  %s" % (d[5:], mg.human_bytes(rx + tx)) for d, rx, tx in summary["days"][-7:]]
+    return "\n".join(lines) + "\n(diperbarui TUI tiap ±5 menit)"
+
+
+def apps_report():
+    import multiguna as mg
+    states, error = mg.apps_status()
+    if error:
+        return "❌ %s" % error
+    icon = {"running": "🟢", "stopped": "⚪", "none": "·"}
+    return "🗄️ Server & NAS\n" + "\n".join(
+        "%s %s%s" % (icon[states[k]], spec["name"], " — port %d" % spec["port"] if states[k] == "running" else "")
+        for k, spec in mg.CATALOG.items()) + "\nKelola dari TUI > Multi-guna atau dashboard web."
+
+
+def remote_report():
+    import multiguna as mg
+    ts = mg.tailscale_status()
+    if not ts.get("installed"):
+        return "Tailscale belum terpasang (apk add tailscale)."
+    if not ts.get("running"):
+        return "Tailscale tidak terhubung (%s). Hubungkan dari TUI > Multi-guna." % (ts.get("state") or "mati")
+    return "🌐 Tailscale terhubung: %s (%s)" % (ts.get("ip"), ts.get("name"))
+
+
 def handle(text):
     t = text.lower().strip()
     if t == "/iso" or t.startswith("/iso "):
@@ -603,6 +634,12 @@ def handle(text):
         return run("bluetoothctl scan on 2>/dev/null; sleep 8; bluetoothctl devices 2>&1; bluetoothctl scan off 2>/dev/null", timeout=20).strip()[:4000] or "(no output)"
     if t in ("/blescan", "blescan", "/ble scan", "ble scan"):
         return run("bluetoothctl scan on 2>/dev/null; sleep 8; bluetoothctl devices 2>&1 | grep -i 'Device' ; bluetoothctl scan off 2>/dev/null", timeout=20).strip()[:4000] or "(no output)"
+    if t in ("/usage", "usage", "/kuota"):
+        return usage_report()
+    if t in ("/apps", "apps", "/server"):
+        return apps_report()
+    if t in ("/remote", "remote", "/tailscale"):
+        return remote_report()
     if t in ("/hotspot clients", "hotspot clients", "/hotspotclients"):
         return _clients()[:4000]
     if t in ("/help", "help"):
@@ -611,6 +648,7 @@ def handle(text):
                 "/hotspot clients\n"
                 "/wifiscan\n/btscan\n/blescan\n"
                 "/containers\n/docker ps [-a] | images | stats --no-stream\n"
+                "/usage (pemakaian data)\n/apps (server & NAS)\n/remote (Tailscale)\n"
                 "/sms\n/lte\n/iso (unduh ISO untuk USB installer)\n/type <teks> /key <tombol> /mouse (keyboard & mouse USB)\n/ask <q>\n/llm [on|off|auto]\n/help\n"
                 "Atau tanya bebas: baterai, suhu, internet, klien, LTE, IP, RAM.")
     # Pertanyaan umum dijawab lokal dulu; LLM hanya untuk yang tidak dikenali.
@@ -656,7 +694,8 @@ MENUS = {
         [("📊 Status", "c:/status"), ("👥 Klien", "c:/hotspot clients")],
         [("📶 LTE", "c:/lte"), ("✉️ SMS", "c:/sms")],
         [("💿 ISO", "m:iso"), ("⌨️ Keyboard & mouse", "m:kbd")],
-        [("📡 Scan WiFi", "c:/wifiscan"), ("🐳 Container", "c:/containers")],
+        [("📊 Pemakaian data", "c:/usage"), ("🗄️ Server & NAS", "c:/apps")],
+        [("📡 Scan WiFi", "c:/wifiscan"), ("🌐 Remote", "c:/remote")],
         [("🧠 LLM", "m:llm"), ("❓ Bantuan", "c:/help")],
     ]),
     "iso": ("💿 ISO untuk USB installer.\nUnduh: kirim /iso <url> [nama.iso] [sha256]", [
@@ -688,7 +727,8 @@ BOT_COMMANDS = [
     ("menu", "Menu tombol"), ("status", "Status perangkat"), ("hotspot", "Klien hotspot: /hotspot clients"),
     ("lte", "Status modem LTE"), ("sms", "SMS terbaru"), ("iso", "Unduh/daftar ISO"),
     ("type", "Ketik teks ke PC (keyboard USB)"), ("key", "Tekan tombol di PC"),
-    ("mouse", "Gerak/klik mouse di PC"), ("help", "Bantuan"),
+    ("mouse", "Gerak/klik mouse di PC"), ("usage", "Pemakaian data"), ("apps", "Server & NAS"),
+    ("remote", "Akses jarak jauh"), ("help", "Bantuan"),
 ]
 
 

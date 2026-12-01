@@ -53,10 +53,8 @@ if ! out="$(g fetch --quiet 2>&1)"; then
   log "git fetch gagal: $out"; exit 1
 fi
 
-# Jangan memulai ulang dashboard di bawah mode kiosk yang sedang tampil; coba lagi jam berikutnya.
-if pgrep -f "kiosk.py" >/dev/null 2>&1; then
-  [ "$CHECK" = 1 ] || { log "mode kiosk aktif; update ditunda"; exit 0; }
-fi
+# Mode kiosk tidak menunda update: dashboard tersambung lagi sendiri setelah restart, dan TUI
+# memulai ulang dirinya begitu kiosk ditutup.
 
 local_rev="$(g rev-parse HEAD)"
 remote_rev="$(g rev-parse '@{u}')"
@@ -87,6 +85,14 @@ if "$REPO/install.sh" --update >> "$LOG" 2>&1; then
   # Minta TUI yang sedang berjalan memulai ulang dirinya ke versi baru (hotspot tetap jalan).
   if [ -d /run/pocotui ]; then
     date +%s > /run/pocotui/restart-requested 2>/dev/null || true
+  fi
+  # Bot Telegram yang sedang berjalan dimulai ulang ke versi baru.
+  bot="$(command -v telegram-bot || true)"
+  if [ -n "$bot" ] && pgrep -f "$bot" >/dev/null 2>&1; then
+    pkill -f "$bot" 2>/dev/null || true
+    sleep 2
+    setsid nohup "$bot" >> /var/log/pocotui-telegram.log 2>&1 < /dev/null &
+    log "bot Telegram dimulai ulang"
   fi
 else
   log "install.sh --update gagal; lihat $LOG"
