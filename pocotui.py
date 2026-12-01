@@ -3833,69 +3833,81 @@ def val_camera_password(t):
     return None
 
 
+def camera_pid_path():
+    return os.path.join(RUN, "camera.pid")
+
+
+def camera_pid():
+    pid_path = camera_pid_path()
+    try:
+        pid = int(rd(pid_path))
+        command_line = rd("/proc/%d/cmdline" % pid)
+        return pid if "camera_stream.py" in command_line else None
+    except (OSError, ValueError):
+        return None
+
+def camera_start(a):
+    pid_path = camera_pid_path()
+    host = os.environ.get("CAMERA_HOST", "127.0.0.1")
+    port = os.environ.get("CAMERA_PORT", "8090")
+    if camera_pid():
+        a.toast("Camera stream sudah berjalan", "info")
+        return
+    try:
+        address = ipaddress.ip_address(host)
+        local_only = address.is_loopback
+    except ValueError:
+        local_only = host.lower() == "localhost"
+    if not local_only and not (
+            camera_credentials(a)[1]
+            and os.environ.get("CAMERA_TLS_CERT")
+            and os.environ.get("CAMERA_TLS_KEY")):
+        a.toast("Akses kamera jaringan perlu password (menu ini) dan TLS di .env", "bad", 8)
+        return
+    if not which("ffmpeg"):
+        require_deps(a, "camera", lambda: camera_start(a) if which("ffmpeg") else None)
+        return
+    script = script_path("camera_stream.py")
+
+    def launch():
+        env = os.environ.copy()
+        env["CAMERA_PID_FILE"] = pid_path
+        env["CAMERA_USER"], env["CAMERA_PASSWORD"] = camera_credentials(a)
+        with open(os.path.join(RUN, "camera.log"), "a", encoding="utf-8") as log_file:
+            process = subprocess.Popen(
+                [sys.executable, script], stdin=subprocess.DEVNULL,
+                stdout=log_file, stderr=subprocess.STDOUT,
+                start_new_session=True, close_fds=True, env=env,
+                cwd=os.path.dirname(script))
+        time.sleep(0.3)
+        if process.poll() is not None:
+            raise RuntimeError("camera server gagal start; periksa %s" % os.path.join(RUN, "camera.log"))
+
+    a.job("Menyalakan camera stream", launch,
+          then=lambda _: a.toast("Camera stream aktif di port %s" % port, "good"))
+
+def camera_stop(a):
+    pid = camera_pid()
+    if not pid:
+        a.toast("Proses camera stream tidak ditemukan", "warn")
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        a.toast("Camera stream sudah berhenti", "warn")
+    except PermissionError as error:
+        a.toast("Tidak bisa menghentikan camera stream: %s" % error, "bad", 6)
+    else:
+        a.toast("Camera stream dihentikan", "good")
+
+
+
 def camera_menu(app):
     pid_path = os.path.join(RUN, "camera.pid")
     host = os.environ.get("CAMERA_HOST", "127.0.0.1")
     port = os.environ.get("CAMERA_PORT", "8090")
 
-    def camera_pid():
-        try:
-            pid = int(rd(pid_path))
-            command_line = rd("/proc/%d/cmdline" % pid)
-            return pid if "camera_stream.py" in command_line else None
-        except (OSError, ValueError):
-            return None
-
-    def start(a):
-        if camera_pid():
-            a.toast("Camera stream sudah berjalan", "info")
-            return
-        try:
-            address = ipaddress.ip_address(host)
-            local_only = address.is_loopback
-        except ValueError:
-            local_only = host.lower() == "localhost"
-        if not local_only and not (
-                camera_credentials(a)[1]
-                and os.environ.get("CAMERA_TLS_CERT")
-                and os.environ.get("CAMERA_TLS_KEY")):
-            a.toast("Akses kamera jaringan perlu password (menu ini) dan TLS di .env", "bad", 8)
-            return
-        if not which("ffmpeg"):
-            require_deps(a, "camera", lambda: start(a) if which("ffmpeg") else None)
-            return
-        script = script_path("camera_stream.py")
-
-        def launch():
-            env = os.environ.copy()
-            env["CAMERA_PID_FILE"] = pid_path
-            env["CAMERA_USER"], env["CAMERA_PASSWORD"] = camera_credentials(a)
-            with open(os.path.join(RUN, "camera.log"), "a", encoding="utf-8") as log_file:
-                process = subprocess.Popen(
-                    [sys.executable, script], stdin=subprocess.DEVNULL,
-                    stdout=log_file, stderr=subprocess.STDOUT,
-                    start_new_session=True, close_fds=True, env=env,
-                    cwd=os.path.dirname(script))
-            time.sleep(0.3)
-            if process.poll() is not None:
-                raise RuntimeError("camera server gagal start; periksa %s" % os.path.join(RUN, "camera.log"))
-
-        a.job("Menyalakan camera stream", launch,
-              then=lambda _: a.toast("Camera stream aktif di port %s" % port, "good"))
-
-    def stop(a):
-        pid = camera_pid()
-        if not pid:
-            a.toast("Proses camera stream tidak ditemukan", "warn")
-            return
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            a.toast("Camera stream sudah berhenti", "warn")
-        except PermissionError as error:
-            a.toast("Tidak bisa menghentikan camera stream: %s" % error, "bad", 6)
-        else:
-            a.toast("Camera stream dihentikan", "good")
+    start, stop = camera_start, camera_stop
 
     def apply_credentials(a):
         # Server yang sedang jalan memakai kredensial lama: mulai ulang agar langsung berlaku.
@@ -4747,6 +4759,29 @@ def pkg_menu(app):
                  desc="apk upgrade / apt-get upgrade"),
         ]
     return MenuScreen("Paket sistem", build)
+
+
+def control_camera(app, request):
+    """Kiosk/dashboard: status & nyala/mati server kamera. Kredensial hanya lewat socket root."""
+    action = request.get("action", "status")
+    if action == "start":
+        if camera_pid():
+            return {"ok": True}
+        if not which("ffmpeg") and not app.demo:
+            return {"ok": False, "error": "ffmpeg belum terpasang (apk add ffmpeg)"}
+        if app.busy:
+            return {"ok": False, "error": "sedang sibuk: %s" % app.busy}
+        camera_start(app)
+        return {"ok": True}
+    if action == "stop":
+        if camera_pid():
+            camera_stop(app)
+        return {"ok": True}
+    user, password = camera_credentials(app)
+    device = os.environ.get("CAMERA_DEVICE", "/dev/video0")
+    return {"ok": True, "running": bool(camera_pid()), "port": int(os.environ.get("CAMERA_PORT", "8090")),
+            "tls": bool(os.environ.get("CAMERA_TLS_CERT")), "user": user, "password": password,
+            "device": device, "device_exists": os.path.exists(device), "busy": app.busy}
 
 
 def control_pkg(app, request):
@@ -5622,6 +5657,8 @@ def control_dispatch(app, request):
         return control_mg(app, request)
     if cmd == "pkg":
         return control_pkg(app, request)
+    if cmd == "camera":
+        return control_camera(app, request)
     if cmd == "hid":
         return control_hid(app, request)
     if cmd == "hid_toggle":
