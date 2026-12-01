@@ -5,6 +5,7 @@ import ipaddress
 import json
 import math
 import os
+import re
 import secrets
 import socket
 import ssl
@@ -17,6 +18,7 @@ import streamlit as st
 
 from serve_dashboard import collect_status
 import maptiles
+import mediaplayer
 
 
 st.set_page_config(
@@ -1438,7 +1440,7 @@ def render_kiosk_live():
             for c in clients[:8]), unsafe_allow_html=True)
 
 
-KIOSK_PAGES = ["🏠 Beranda", "📷 Kamera", "🗺️ Peta", "📶 WiFi", "👥 Klien", "🔆 Layar & daya", "🔌 USB", "📦 Paket",
+KIOSK_PAGES = ["🏠 Beranda", "🎬 Media", "📷 Kamera", "🗺️ Peta", "📶 WiFi", "👥 Klien", "🔆 Layar & daya", "🔌 USB", "📦 Paket",
                "💻 Terminal"]
 
 
@@ -1521,6 +1523,117 @@ def render_camera_live(info):
                            mime="image/jpeg", use_container_width=True, key="k-cam-save")
     else:
         st.info("⏳ Menyambungkan kamera…")
+
+
+@st.cache_resource
+def media_server():
+    return mediaplayer.MediaServer()
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def media_library():
+    return mediaplayer.scan()
+
+
+def media_player_html(kind, urls, titles, autoplay=True):
+    """Pemutar HTML5; musik: playlist berurutan (lanjut otomatis, tombol sebelumnya/berikutnya)."""
+    import html as _html
+    import json as _json
+    if kind == "video":
+        return ('<video src="%s" controls %s playsinline style="width:100%%;max-height:62vh;background:#000;'
+                'border-radius:12px"></video>' % (_html.escape(urls[0]), "autoplay" if autoplay else ""))
+    return """
+<div style="font-family:sans-serif;color:#e6f0f7">
+  <div id="t" style="font-size:1.15rem;font-weight:700;margin:4px 0 8px;white-space:nowrap;overflow:hidden;
+       text-overflow:ellipsis"></div>
+  <audio id="a" controls %s style="width:100%%"></audio>
+  <div style="display:flex;gap:8px;margin-top:8px">
+    <button id="p" style="flex:1;padding:14px;font-size:1.3rem;border-radius:12px;border:1px solid #1d3448;
+      background:#0c1926;color:#e6f0f7">⏮</button>
+    <button id="n" style="flex:1;padding:14px;font-size:1.3rem;border-radius:12px;border:1px solid #1d3448;
+      background:#0c1926;color:#e6f0f7">⏭</button>
+  </div>
+  <div id="c" style="color:#91a8ba;margin-top:6px;font-size:.9rem"></div>
+</div>
+<script>
+const U=%s, T=%s; let i=0; const a=document.getElementById('a');
+function play(k){ i=(k+U.length)%%U.length; a.src=U[i]; document.getElementById('t').textContent=T[i];
+  document.getElementById('c').textContent=(i+1)+' / '+U.length; a.play().catch(()=>{}); }
+a.addEventListener('ended',()=>play(i+1));
+document.getElementById('p').onclick=()=>play(i-1); document.getElementById('n').onclick=()=>play(i+1);
+play(0);
+</script>""" % ("autoplay" if autoplay else "", _json.dumps(urls), _json.dumps(titles))
+
+
+def render_kiosk_media():
+    import streamlit.components.v1 as components
+    host = (st.context.headers.get("Host") or "").split(":")[0]
+    local = host in ("127.0.0.1", "localhost")
+    mode = st.radio("Jenis", ["🎬 Video", "🎵 Musik", "🖼️ Foto", "📻 Radio"], horizontal=True, key="k-media",
+                    label_visibility="collapsed")
+    if mode == "📻 Radio":
+        names = [n for n, _ in mediaplayer.RADIO_PRESETS] + ["URL lain…"]
+        pick = st.radio("Stasiun", names, key="k-radio")
+        url = dict(mediaplayer.RADIO_PRESETS).get(pick)
+        if pick == "URL lain…":
+            url = st.text_input("URL stream (http/https, mp3/aac/ogg)", key="k-radio-url").strip()
+            if url and not re.match(r"^https?://[^\s\"'<>]+$", url):
+                st.error("URL tidak valid")
+                url = None
+        if url:
+            components.html(media_player_html("audio", [url], [pick if pick != "URL lain…" else url]), height=170)
+        st.caption("Radio internet memakai kuota data.")
+        return
+
+    library = media_library()
+    if not mediaplayer.media_dirs():
+        st.info("Folder media belum ada. Salin file ke /var/lib/pocotui/share (lewat File share, Samba, "
+                "Syncthing, atau scp), atau atur MEDIA_DIRS di .env.")
+        return
+    kind = {"🎬 Video": "video", "🎵 Musik": "audio", "🖼️ Foto": "image"}[mode]
+    items = [i for i in library if i["kind"] == kind]
+    query = st.text_input("Cari", key="k-media-q", placeholder="Cari judul atau folder…",
+                          label_visibility="collapsed").strip().lower()
+    if query:
+        items = [i for i in items if query in i["rel"].lower()]
+    if not items:
+        st.info("Belum ada file %s di %s." % (mode.split(" ", 1)[1].lower(), ", ".join(mediaplayer.media_dirs())))
+        return
+    if kind == "image":
+        index = st.session_state.get("k-photo", 0) % len(items)
+        st.image(items[index]["path"], use_container_width=True, caption="%s (%d/%d)" % (
+            items[index]["rel"], index + 1, len(items)))
+        c1, c2 = st.columns(2)
+        if c1.button("⬅️  Sebelumnya", key="k-photo-prev", use_container_width=True):
+            st.session_state["k-photo"] = index - 1
+            st.rerun()
+        if c2.button("Berikutnya  ➡️", key="k-photo-next", use_container_width=True):
+            st.session_state["k-photo"] = index + 1
+            st.rerun()
+        return
+    if not local:
+        st.info("Pemutaran langsung hanya di layar HP (kiosk). Dari perangkat lain buka Jellyfin atau File share "
+                "(Multi-guna).")
+        return
+    server = media_server()
+    if kind == "audio":
+        shuffle = st.toggle("Acak", key="k-shuffle")
+        playlist = list(items[:300])
+        if shuffle:
+            import random
+            random.Random(st.session_state.setdefault("k-seed", secrets.randbits(32))).shuffle(playlist)
+        start = st.selectbox("Mulai dari", range(len(playlist)), format_func=lambda i: playlist[i]["rel"],
+                             key="k-song")
+        ordered = playlist[start:] + playlist[:start]
+        components.html(media_player_html("audio", [server.url(i["path"]) for i in ordered],
+                                          [os.path.splitext(i["name"])[0] for i in ordered]), height=190)
+        st.caption("%d lagu · lanjut otomatis ke lagu berikutnya" % len(playlist))
+        return
+    pick = st.selectbox("Video", range(len(items)), key="k-video", format_func=lambda i: "%s (%s)" % (
+        items[i]["rel"], mediaplayer.human_size(items[i]["size"])))
+    components.html(media_player_html("video", [server.url(items[pick]["path"])], [items[pick]["name"]]),
+                    height=430)
+    st.caption("Layar penuh: ketuk ⛶ di pemutar. Format terbaik: MP4 (H.264/AAC) atau WebM.")
 
 
 @st.cache_resource
@@ -1812,6 +1925,8 @@ def render_kiosk():
         render_kiosk_camera()
     elif page == "🗺️ Peta":
         render_kiosk_map()
+    elif page == "🎬 Media":
+        render_kiosk_media()
     else:
         status = control({"cmd": "status"})
         if not status.get("ok"):

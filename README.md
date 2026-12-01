@@ -222,6 +222,15 @@ untuk root pakai `sudo`/`doas` setelah login. `ttyd` dipasang bersama paket kios
   sekitar** mengunduh area 1/2/5 km (maks. 400 tile) untuk perjalanan tanpa sinyal. Opsi `.env`: `MAP_TILE_URL`,
   `MAP_ONLINE=0` (hanya cache), `MAP_CACHE_MB` (default 300), `MAP_TILE_DIR`.
 
+### Media player di kiosk
+
+Tab **🎬 Media**: putar **video** (MP4/WebM/MKV), **musik** dengan playlist (lanjut otomatis, acak, ⏮/⏭), lihat **foto**,
+dan dengarkan **radio internet** (preset atau URL sendiri). File diambil dari folder bersama `/var/lib/pocotui/share`
+(isi lewat File share, Samba, Syncthing, atau `scp`), `/root/Media`, dan `~/Videos`, `~/Music`, `~/Pictures`; atau atur
+`MEDIA_DIRS=/path1:/path2` di `.env`. Video/musik diputar dari server lokal 127.0.0.1 (mendukung seek, bertoken), jadi
+hanya di layar HP; dari perangkat lain pakai Jellyfin. Suara keluar lewat speaker/headset HP bila audio (ALSA/PipeWire)
+aktif di postmarketOS.
+
 ### Paket sistem
 
 Cari, pasang, hapus, dan upgrade paket sistem (apk di postmarketOS, apt di Debian) dari Menu > **Paket sistem**,
