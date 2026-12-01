@@ -156,6 +156,18 @@ def ensure_dashboard(url):
                     ["rc-service", "pocotui-dashboard", "start"]):
         if shutil.which(command[0]):
             subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(10):
+        if dashboard_up(url):
+            return True
+        time.sleep(1)
+    # Tanpa service (mis. Streamlit dipasang otomatis setelah install.sh): jalankan langsung.
+    script = pocotui.script_path("pocotui_dashboard.py")
+    if os.path.isfile(script):
+        log("service dashboard tidak ada; menjalankan %s langsung" % script)
+        with open(os.path.join(pocotui.RUN, "dashboard.log"), "ab") as out:
+            subprocess.Popen([sys.executable, script], stdin=subprocess.DEVNULL, stdout=out,
+                             stderr=subprocess.STDOUT, start_new_session=True,
+                             cwd=os.path.dirname(script))
     for _ in range(30):
         if dashboard_up(url):
             return True
@@ -194,13 +206,26 @@ def _update_sessions_locked(path, change):
     os.replace(tmp, path)
 
 
+def _token_marker():
+    return os.path.join(pocotui.RUN, "kiosk-token")
+
+
 def mint_token():
     """Login otomatis: layar sentuh HP tidak praktis untuk mengetik password."""
     if not os.environ.get("DASHBOARD_PASSWORD"):
         return None
+    # Token dari kiosk sebelumnya yang tidak sempat dicabut (crash/mati listrik): cabut dulu.
+    try:
+        with open(_token_marker()) as f:
+            stale = f.read().strip()
+        if stale:
+            _update_sessions(lambda s: s.pop(stale, None))
+    except OSError:
+        pass
     token = secrets.token_urlsafe(32)
     digest = hashlib.sha256(token.encode()).hexdigest()
     _update_sessions(lambda s: s.__setitem__(digest, time.time() + TOKEN_SECONDS))
+    pocotui.write_private(_token_marker(), digest)
     return token
 
 
@@ -209,8 +234,13 @@ def revoke_token(token):
         digest = hashlib.sha256(token.encode()).hexdigest()
         try:
             _update_sessions(lambda s: s.pop(digest, None))
+            os.unlink(_token_marker())
         except OSError:
             pass
+    try:
+        os.unlink(os.path.join(pocotui.RUN, "kiosk-start.html"))
+    except OSError:
+        pass
 
 
 # -- tombol POWER -----------------------------------------------------------------
@@ -301,14 +331,19 @@ def launch(url):
     if name.startswith("chromium"):
         # sway: jendela app biasa (bukan --kiosk/fullscreen) agar keyboard virtual mendorong
         # halaman ke atas, tidak menutupinya. cage: --kiosk layar penuh.
-        browser.append("--app=%s" % url if compositor == "sway" else "--kiosk")
+        # URL berisi token login tidak boleh muncul di argv (/proc/*/cmdline bisa dibaca semua akun):
+        # browser membuka file lokal 0600 yang langsung mengalihkan ke dashboard.
+        start = start_page(url)
+        browser.append("--app=%s" % start if compositor == "sway" else "--kiosk")
+        if compositor != "sway":
+            browser.append(start)
         browser += ["--user-data-dir=%s" % profile]
         if os.geteuid() == 0:
             browser.append("--no-sandbox")       # chromium menolak jalan sebagai root tanpa ini
         if url.startswith("https"):
             browser.append("--ignore-certificate-errors")   # sertifikat self-signed, hanya 127.0.0.1
     else:
-        browser += ["--kiosk", "--profile", profile, url]
+        browser += ["--kiosk", "--profile", profile, start_page(url)]
     seat = seat_wrapper(start_service=True)
     if seat is None:
         raise RuntimeError("tidak ada seat untuk %s: pasang seatd (apk add seatd)" % compositor)
@@ -327,6 +362,15 @@ def launch(url):
                             start_new_session=True)
 
 
+def keyboard_supports(keyboard, flag):
+    """wvkbd keluar bila diberi opsi yang tidak dikenal (versi lama tanpa --auto)."""
+    try:
+        out = subprocess.run([keyboard, "--help"], capture_output=True, text=True, timeout=3)
+        return flag in (out.stdout + out.stderr)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def write_sway_config(browser):
     """Konfigurasi sway khusus kiosk: tanpa bar/border, keyboard virtual tersembunyi, keluar
     saat browser ditutup."""
@@ -343,11 +387,21 @@ def write_sway_config(browser):
     ]
     if keyboard:
         # --auto: muncul sendiri saat kolom teks disentuh (input-method-v2); --hidden: awal tersembunyi.
-        lines.append("exec %s --hidden --auto" % shlex.quote(keyboard))
+        flags = " --hidden" + (" --auto" if keyboard_supports(keyboard, "--auto") else "")
+        lines.append("exec %s%s" % (shlex.quote(keyboard), flags))
     lines.append("exec sh -c %s" % shlex.quote("%s; swaymsg exit" % shlex.join(browser)))
     path = os.path.join(pocotui.RUN, "kiosk-sway.conf")
     pocotui.write_private(path, "\n".join(lines) + "\n")
     return path
+
+
+def start_page(url):
+    """Halaman lokal (0600) yang mengalihkan ke URL dashboard; mengembalikan URL file://."""
+    path = os.path.join(pocotui.RUN, "kiosk-start.html")
+    safe = url.replace("&", "&amp;").replace('"', "&quot;")
+    pocotui.write_private(path, '<!doctype html><meta charset="utf-8">'
+                          '<meta http-equiv="refresh" content="0;url=%s">' % safe)
+    return "file://" + path
 
 
 def stop(proc):
