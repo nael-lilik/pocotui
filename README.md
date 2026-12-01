@@ -271,6 +271,14 @@ Atur volume speaker/headset dari TUI (Pengaturan > Tampilan & daya > Volume), da
 daya dan tab Media), atau Telegram (`/volume 70`, `/volume up|down`, `/mute`, `/unmute`). Memakai PipeWire (`wpctl`),
 PulseAudio (`pactl`), atau ALSA (`amixer`; kontrol bisa dipaksa dengan `ALSA_CONTROL` / `ALSA_CARD` di `.env`).
 
+### Update macet ("update lain sedang berjalan")
+
+`update.sh` kini dibatasi 25 menit total (`timeout`), `git fetch` 3 menit, dan setiap pemasangan paket 10 menit. PID
+pemegang kunci dicatat; kunci dari proses yang sudah mati atau > 30 menit dianggap basi dan proses update lamanya
+dihentikan otomatis. Paket opsional yang gagal dipasang tidak dicoba lagi selama 24 jam. TUI menjalankan updater di
+process group sendiri sehingga tidak ikut macet. Manual: Menu > Update POCO-TUI > **Hentikan update yang macet**
+(juga di dashboard > Update).
+
 ### Watchdog: restart otomatis bila hang
 
 Service `pocotui-watchdog` (dipasang & diaktifkan otomatis oleh `install.sh` dan update) memeriksa tiap 30 detik:
