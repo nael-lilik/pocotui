@@ -9,6 +9,17 @@
 # perubahan lokal atau riwayat bercabang, pembaruan dilewati (tidak ada yang ditimpa).
 set -e
 
+# Batas waktu total: update yang macet (jaringan putus saat git/apk) dihentikan, supaya kunci update
+# tidak tertahan selamanya. (GNU timeout menjalankan perintah di process group sendiri.)
+if [ -z "$POCOTUI_UPDATE_WRAPPED" ] && command -v timeout >/dev/null 2>&1; then
+  export POCOTUI_UPDATE_WRAPPED=1
+  exec timeout -k 30 "${POCOTUI_UPDATE_TIMEOUT:-1500}" "$0" "$@"
+fi
+pgid_of() { sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f3; }
+ppid_of() { sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f2; }
+ancestors() { p=$$; while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null; do echo "$p"; p="$(ppid_of "$p")"; done; }
+MYPG="$(pgid_of $$)"
+
 DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 REPO="${POCOTUI_REPO:-$DIR}"
 LOG="${POCOTUI_UPDATE_LOG:-/var/log/pocotui-update.log}"
@@ -38,18 +49,52 @@ done
 # Hook & fsmonitor dimatikan: tidak ada perintah dari konfigurasi repo yang ikut dijalankan.
 g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false -C "$REPO" "$@"; }
 
-# Satu proses update pada satu waktu.
+# Satu proses update pada satu waktu. PID pemegang kunci dicatat di LOCKINFO; kunci yang ditahan
+# proses yang sudah mati atau lebih lama dari batas waktu dianggap basi dan dibersihkan.
+LOCK=/run/pocotui-update.lock
+[ -w /run ] || LOCK=/tmp/pocotui-update.lock
+LOCKINFO="$LOCK.info"
 if command -v flock >/dev/null 2>&1; then
-  exec 9>"/run/pocotui-update.lock" 2>/dev/null || exec 9>"/tmp/pocotui-update.lock"
-  flock -n 9 || { log "update lain sedang berjalan"; exit 0; }
+  exec 9>>"$LOCK"
+  if ! flock -n 9; then
+    holder="$(cut -d' ' -f1 "$LOCKINFO" 2>/dev/null || true)"
+    since="$(cut -d' ' -f2 "$LOCKINFO" 2>/dev/null || echo 0)"
+    group="$(cut -d' ' -f3 "$LOCKINFO" 2>/dev/null || true)"
+    age=$(( $(date +%s) - ${since:-0} ))
+    if [ -n "$holder" ] && [ "$group" != "$MYPG" ] && { ! kill -0 "$holder" 2>/dev/null || [ "$age" -gt 1800 ]; }; then
+      log "kunci update basi (PID $holder, ${age} dtk); menghentikan proses update lama"
+      # Seluruh process group update lama (git/apk yang mewarisi kunci) ikut dihentikan.
+      if [ -n "$group" ]; then kill -TERM "-$group" 2>/dev/null || true; fi
+      kill -TERM "$holder" 2>/dev/null || true
+      pkill -f "install.sh --update" 2>/dev/null || true
+      sleep 3
+      if [ -n "$group" ]; then kill -KILL "-$group" 2>/dev/null || true; fi
+    fi
+    if [ -z "$holder" ] && [ -n "$(find "$LOCK" -mmin +30 2>/dev/null)" ]; then
+      # Kunci dari versi lama (tanpa info PID) yang sudah > 30 menit: hentikan proses update lain.
+      log "kunci update lama > 30 menit tanpa info PID; menghentikan proses update yang macet"
+      MINE="$(ancestors)"
+      for pid in $(pgrep -f "pocotui-update|update.sh|install.sh --update|core.hooksPath=/dev/null" 2>/dev/null); do
+        # Jangan hentikan update ini sendiri: subshell (process group sama) dan proses induknya.
+        if [ "$(pgid_of "$pid")" = "$MYPG" ] || echo "$MINE" | grep -qx "$pid"; then continue; fi
+        kill -TERM "$pid" 2>/dev/null || true
+      done
+      sleep 3
+    fi
+    flock -w 15 9 || { log "update lain sedang berjalan (PID ${holder:-?}, ${age} dtk)"; exit 0; }
+  fi
+  # PID, waktu mulai, process group (field ke-5 /proc/PID/stat) untuk membersihkan semua anaknya.
+  echo "$$ $(date +%s) $MYPG" > "$LOCKINFO"
+  trap 'rm -f "$LOCKINFO"' EXIT
 fi
+net() { if command -v timeout >/dev/null 2>&1; then timeout -k 10 "$@"; else shift; "$@"; fi; }
 
 branch="$(g symbolic-ref --short -q HEAD || true)"
 [ -n "$branch" ] || { log "HEAD tidak di branch (detached); lewati"; exit 0; }
 upstream="$(g rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)"
 [ -n "$upstream" ] || { log "branch $branch tidak punya upstream; lewati"; exit 0; }
 
-if ! out="$(g fetch --quiet 2>&1)"; then
+if ! out="$(net 180 git -c core.hooksPath=/dev/null -c core.fsmonitor=false -C "$REPO" fetch --quiet 2>&1)"; then
   log "git fetch gagal: $out"; exit 1
 fi
 

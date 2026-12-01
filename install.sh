@@ -110,15 +110,28 @@ fi
 
 # ---------------------------------------------------------------- paket
 # Pasang paket hanya bila perintahnya belum ada: ensure_dep <perintah|perintah2> <paket-apk> <paket-apt>
+# Perintah paket dengan batas waktu (jaringan putus tidak boleh membekukan update).
+pkgrun() { if command -v timeout >/dev/null 2>&1; then timeout -k 20 600 "$@"; else "$@"; fi; }
+# Paket yang gagal dipasang tidak dicoba lagi selama 24 jam (update tiap jam jadi tidak lambat/macet).
+PKG_FAIL_DIR=/var/lib/pocotui/pkg-failed
 ensure_dep() {
   for c in $(echo "$1" | tr '|' ' '); do command -v "$c" >/dev/null 2>&1 && return 0; done
+  marker="$PKG_FAIL_DIR/$(echo "$2" | tr ' /' '__')"
+  if [ "$UPDATE" = 1 ] && [ -f "$marker" ] && [ -n "$(find "$marker" -mmin -1440 2>/dev/null)" ]; then
+    echo "    - lewati $2 (gagal < 24 jam lalu)"; return 0
+  fi
+  ok=0
   if command -v apk >/dev/null 2>&1; then
-    apk add --no-cache $2 >/dev/null 2>&1 && echo "    + $2" || echo "    ! gagal memasang $2"
+    pkgrun apk add --no-cache $2 >/dev/null 2>&1 && ok=1
   elif command -v apt-get >/dev/null 2>&1; then
     # Daftar paket bisa basi/kosong: perbarui sekali per jalannya installer.
-    if [ -z "$APT_UPDATED" ]; then apt-get update -qq >/dev/null 2>&1 || true; APT_UPDATED=1; fi
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $3 >/dev/null 2>&1 \
-      && echo "    + $3" || echo "    ! gagal memasang $3"
+    if [ -z "$APT_UPDATED" ]; then pkgrun apt-get update -qq >/dev/null 2>&1 || true; APT_UPDATED=1; fi
+    DEBIAN_FRONTEND=noninteractive pkgrun apt-get install -y -qq $3 >/dev/null 2>&1 && ok=1
+  fi
+  if [ "$ok" = 1 ]; then
+    echo "    + $2"; rm -f "$marker"
+  else
+    echo "    ! gagal memasang $2"; mkdir -p "$PKG_FAIL_DIR" && touch "$marker"
   fi
 }
 
@@ -132,10 +145,10 @@ install_camera() {
       "gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good"
     if ! gst-inspect-1.0 libcamerasrc >/dev/null 2>&1; then
       if command -v apk >/dev/null 2>&1; then
-        apk add --no-cache libcamera-gstreamer >/dev/null 2>&1 && echo "    + libcamera-gstreamer" \
+        pkgrun apk add --no-cache libcamera-gstreamer >/dev/null 2>&1 && echo "    + libcamera-gstreamer" \
           || echo "    ! gagal memasang libcamera-gstreamer"
       elif command -v apt-get >/dev/null 2>&1; then
-        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gstreamer1.0-libcamera >/dev/null 2>&1 \
+        DEBIAN_FRONTEND=noninteractive pkgrun apt-get install -y -qq gstreamer1.0-libcamera >/dev/null 2>&1 \
           && echo "    + gstreamer1.0-libcamera" || echo "    ! gagal memasang gstreamer1.0-libcamera"
       fi
     fi

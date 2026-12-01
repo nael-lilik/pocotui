@@ -1108,6 +1108,10 @@ def render_update_tab(busy):
         st.session_state["update_check"] = result
     if c2.button("Update sekarang", type="primary", disabled=busy, use_container_width=True):
         action({"cmd": "update_run"}, "Update berjalan di perangkat; hotspot tetap berjalan.")
+    if st.button("Hentikan update yang macet", help="Bila update terus berkata 'update lain sedang berjalan'"):
+        result = control({"cmd": "update_unstick"}, timeout=30)
+        st.success("Update dihentikan (%d proses); coba Update sekarang lagi." % result.get("killed", 0)
+                   if result.get("ok") else "Gagal: %s" % result.get("error", ""))
     checked = st.session_state.get("update_check")
     if checked:
         (st.code if checked.get("ok") else st.error)(checked.get("output") or checked.get("error"))

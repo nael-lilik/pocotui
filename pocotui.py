@@ -585,6 +585,49 @@ def sh(cmd, timeout=6, inp=None):
         return 127, str(e)
 
 
+def sh_group(cmd, timeout):
+    """Seperti sh(), tetapi di process group sendiri: saat batas waktu habis, semua anak (git/apk) ikut
+    dihentikan. subprocess.run(timeout) hanya membunuh anak langsung lalu menunggu pipe yang masih dipegang
+    cucu proses -> TUI bisa macet selamanya ("Sedang sibuk: Update")."""
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                text=True, start_new_session=True)
+    except OSError as error:
+        return 127, str(error)
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+        return proc.returncode, (out or "").strip()
+    except subprocess.TimeoutExpired:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(proc.pid, sig)
+            except OSError:
+                pass
+            time.sleep(2)
+        try:
+            out, _ = proc.communicate(timeout=5)
+        except Exception:  # noqa
+            out = ""
+        return 124, ((out or "").strip() + "\nupdate melebihi batas waktu dan dihentikan").strip()
+
+
+def updater_unstick():
+    """Hentikan proses update yang macet dan lepaskan kuncinya."""
+    killed = 0
+    for pattern in ("pocotui-update", "update.sh", "install.sh --update"):
+        rc, _ = sh(["pkill", "-f", pattern], timeout=5)
+        killed += rc == 0
+    time.sleep(2)
+    for pattern in ("pocotui-update", "update.sh", "install.sh --update"):
+        sh(["pkill", "-9", "-f", pattern], timeout=5)
+    for path in ("/run/pocotui-update.lock.info", "/tmp/pocotui-update.lock.info"):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    return killed
+
+
 def rd(path, default=""):
     try:
         with open(path) as f:
@@ -4111,7 +4154,7 @@ def auto_update_run(app):
 
     def run():
         try:
-            rc, out = sh(updater, timeout=900)
+            rc, out = sh_group(updater, timeout=1600)
             if rc:
                 app.log("auto-update gagal: %s" % (out.splitlines()[-1][-120:] if out else rc))
             elif "update selesai" in out:
@@ -4171,7 +4214,7 @@ def update_menu(app):
             if a.demo:
                 time.sleep(1)
                 return "(demo) Sudah versi terbaru." if args else "(demo) update selesai"
-            rc, out = sh(updater + args, timeout=timeout)
+            rc, out = sh_group(updater + args, timeout=timeout)
             if rc == 124:
                 raise RuntimeError("update melebihi batas waktu; lihat %s" % UPDATE_LOG)
             if rc:
@@ -4222,10 +4265,16 @@ def update_menu(app):
             Item("Update otomatis berkala", lambda a: toggle(a, "auto_update", note=False),
                  value="ON (tiap jam)" if a.cfg["auto_update"] else "mati",
                  desc="Cek & pasang update tiap jam, lalu program dimulai ulang"),
-            Item("Cek update", lambda a: run_updater(a, ["--check"], "Cek update", 60)),
+            Item("Cek update", lambda a: run_updater(a, ["--check"], "Cek update", 240)),
             Item("Update sekarang", lambda a: confirm(
                 a, "Pasang update sekarang? (hotspot tetap jalan)",
-                lambda: run_updater(a, [], "Update POCO-TUI", 600))),
+                lambda: run_updater(a, [], "Update POCO-TUI", 1600))),
+            Item("Hentikan update yang macet", lambda a: confirm(
+                a, "Hentikan proses update yang sedang berjalan/macet?",
+                lambda: a.job("Menghentikan update", updater_unstick,
+                              then=lambda n: a.toast("Update dihentikan (%d proses)" % n if n else
+                                                     "Tidak ada update berjalan", "good", 5))),
+                 desc="Bila muncul 'update lain sedang berjalan' terus-menerus"),
         ]
         if state["result"] and "update selesai" in state["result"]:
             items.append(Item("Mulai ulang TUI (pakai versi baru)", restart, value=""))
@@ -5941,7 +5990,7 @@ def control_update_check(app):
     if not updater:
         return {"ok": True, "installed": False,
                 "output": "Auto-update belum dipasang. Jalankan: sudo ./install.sh --auto-update"}
-    rc, out = sh(updater + ["--check"], timeout=90)
+    rc, out = sh_group(updater + ["--check"], timeout=240)
     return {"ok": rc == 0, "installed": True, "output": out or "(tidak ada keluaran)",
             "error": None if rc == 0 else (out.splitlines()[-1] if out else "cek update gagal")}
 
@@ -5965,7 +6014,7 @@ def control_update_run(app):
             if app.demo:
                 time.sleep(2)
                 return "(demo) update selesai"
-            rc, out = sh(updater, timeout=600)
+            rc, out = sh_group(updater, timeout=1600)
             if rc:
                 raise RuntimeError(out.splitlines()[-1][-160:] if out else "update gagal")
             return out or "(tidak ada keluaran)"
@@ -6030,7 +6079,8 @@ def control_power(app, action, confirm):
 
 
 # Dijalankan di thread koneksi (bukan thread utama) karena bisa lambat: mmcli, git fetch.
-CONTROL_BACKGROUND = {"log", "lte", "sms", "update_check", "update_info", "hid", "mg", "pkg", "audio"}
+CONTROL_BACKGROUND = {"log", "lte", "sms", "update_check", "update_info", "hid", "mg", "pkg", "audio",
+                      "update_unstick"}
 
 
 def control_usb(app, request):
@@ -6148,6 +6198,10 @@ def control_dispatch(app, request):
         return control_update_check(app)
     if cmd == "update_info":
         return control_update_info(app)
+    if cmd == "update_unstick":
+        if app.demo:
+            return {"ok": True, "killed": 0}
+        return {"ok": True, "killed": updater_unstick()}
     if cmd == "update_run":
         return control_update_run(app)
     if cmd == "restart_tui":
