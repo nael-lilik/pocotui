@@ -68,7 +68,7 @@ NEON = "⚡"
 
 
 def tg(method, data=None):
-    url = f"https://api.telegram.org/bot{TOKEN}/{method}"
+    url = f"{API_URL}/bot{TOKEN}/{method}"
     req = urllib.request.Request(url, data=json.dumps(data).encode(),
                                 headers={"Content-Type": "application/json"}) if data else urllib.request.Request(url)
     try:
@@ -322,6 +322,11 @@ def hotspot_control_disabled():
 # Bot API Telegram hanya mengizinkan bot mengunduh file kiriman <= 20 MB, jadi ISO tidak bisa dikirim
 # sebagai lampiran. Sebagai gantinya HP mengunduh langsung dari URL ke folder ISO (USB installer).
 ISO_DIR = os.environ.get("ISO_DIR", "").strip() or "/var/lib/pocotui/iso"
+# Bot API resmi: bot hanya boleh mengunduh file <= 20 MB. Local Bot API Server (telegram-bot-api
+# --local) menaikkan batas ke 2 GB; arahkan TELEGRAM_API_URL ke server itu (mis. http://127.0.0.1:8081).
+API_URL = (os.environ.get("TELEGRAM_API_URL", "").strip() or "https://api.telegram.org").rstrip("/")
+LOCAL_API = API_URL != "https://api.telegram.org"
+FILE_LIMIT = (2000 if LOCAL_API else 20) * 1024 * 1024
 ISO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,150}\.(iso|img)$")
 ISO_DOWNLOAD = {"thread": None, "stop": threading.Event(), "name": None, "done": 0, "total": 0}
 
@@ -345,15 +350,21 @@ def human(size):
         size /= 1024.0
 
 
-def iso_download(url, name, sha256=None):
+def open_url(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "pocotui-iso/1.0"})
+    response = urllib.request.urlopen(req, timeout=30)
+    return response, int(response.headers.get("Content-Length") or 0)
+
+
+def iso_download(url, name, sha256=None, opener=None):
+    """Unduh ke ISO_DIR. opener() -> (stream, ukuran) untuk sumber selain URL (file Telegram)."""
     target = os.path.join(ISO_DIR, name)
     part = target + ".part"
     ISO_DOWNLOAD.update(name=name, done=0, total=0)
     try:
         os.makedirs(ISO_DIR, exist_ok=True)
-        req = urllib.request.Request(url, headers={"User-Agent": "pocotui-iso/1.0"})
-        with urllib.request.urlopen(req, timeout=30) as response:
-            total = int(response.headers.get("Content-Length") or 0)
+        response, total = (opener or (lambda: open_url(url)))()
+        with response:
             ISO_DOWNLOAD["total"] = total
             free = shutil.disk_usage(ISO_DIR).free
             if total and total > free - 200 * 1024 * 1024:
@@ -394,6 +405,47 @@ def iso_download(url, name, sha256=None):
         ISO_DOWNLOAD.update(thread=None, name=None)
 
 
+def telegram_file_opener(file_id):
+    """Ambil file kiriman lewat getFile. Server lokal (--local) memberi path file di disk."""
+    info = tg("getFile", {"file_id": file_id})
+    if not info.get("ok"):
+        raise RuntimeError(info.get("description") or info.get("error") or "getFile gagal")
+    path = info["result"].get("file_path", "")
+    if LOCAL_API and os.path.isabs(path) and os.path.isfile(path):
+        return lambda: (open(path, "rb"), os.path.getsize(path))
+    return lambda: open_url("%s/file/bot%s/%s" % (API_URL, TOKEN, urllib.parse.quote(path)))
+
+
+def handle_document(document, caption=""):
+    """File .iso/.img dikirim ke bot: simpan ke folder ISO (caption opsional: SHA-256)."""
+    name = document.get("file_name") or ""
+    size = int(document.get("file_size") or 0)
+    if not name.lower().endswith((".iso", ".img")):
+        return "File diterima, tetapi hanya .iso/.img yang disimpan untuk USB installer."
+    if not ISO_NAME_RE.match(name):
+        return "❌ Nama file hanya boleh huruf, angka, . _ + - (ganti nama file lalu kirim ulang)."
+    if size > FILE_LIMIT:
+        return ("❌ %s berukuran %s; Bot API Telegram membatasi unduhan bot %s.\n"
+                "Pilihan: kirim link unduhan dengan /iso <url>%s"
+                % (name, human(size), human(FILE_LIMIT),
+                   "" if LOCAL_API else ", atau jalankan Local Bot API Server (telegram-bot-api --local) "
+                   "dan atur TELEGRAM_API_URL untuk file sampai 2 GB."))
+    if ISO_DOWNLOAD["thread"]:
+        return "Masih mengunduh %s. /iso status atau /iso batal" % ISO_DOWNLOAD["name"]
+    if os.path.exists(os.path.join(ISO_DIR, name)):
+        return "%s sudah ada. Hapus dulu: /iso hapus %s" % (name, name)
+    sha256 = caption.strip() if re.fullmatch(r"[0-9a-fA-F]{64}", caption.strip() or "") else None
+    try:
+        opener = telegram_file_opener(document["file_id"])
+    except (RuntimeError, KeyError) as error:
+        return "❌ Gagal mengambil file dari Telegram: %s" % error
+    ISO_DOWNLOAD["stop"].clear()
+    thread = threading.Thread(target=iso_download, args=("telegram", name, sha256, opener), daemon=True)
+    ISO_DOWNLOAD["thread"] = thread
+    thread.start()
+    return "Menyimpan %s (%s) ke %s%s" % (name, human(size), ISO_DIR, " (diverifikasi SHA-256)" if sha256 else "")
+
+
 def iso_command(text):
     parts = text.split()
     sub = parts[1].lower() if len(parts) > 1 else "help"
@@ -404,7 +456,9 @@ def iso_command(text):
                 "/iso status    progres unduhan\n"
                 "/iso batal     batalkan unduhan\n"
                 "/iso hapus <nama.iso>\n"
-                "Lampiran Telegram dibatasi 20 MB, jadi kirim URL unduhan ISO.")
+                "Atau kirim file .iso/.img langsung ke chat (caption opsional: SHA-256). "
+                "Batas file kiriman: %s%s." % (human(FILE_LIMIT), "" if LOCAL_API else
+                                               " (Bot API resmi); untuk ISO besar pakai link"))
     if sub == "list":
         try:
             names = sorted(n for n in os.listdir(ISO_DIR) if n.lower().endswith((".iso", ".img")))
@@ -698,6 +752,15 @@ def main():
                     continue
                 msg = u.get("message", {})
                 if not is_authorized_message(msg):
+                    continue
+                if msg.get("document"):
+                    def save(document=msg["document"], caption=msg.get("caption", "")):
+                        try:
+                            reply = handle_document(document, caption)
+                        except Exception as error:  # noqa
+                            reply = "❌ %s" % error
+                        notify(reply)
+                    threading.Thread(target=save, daemon=True).start()
                     continue
                 text = msg.get("text", "")
                 if not text:
