@@ -399,6 +399,29 @@ def telegram_send(text, opener=None, markup=None):
         return False
 
 
+def telegram_photo(jpeg, caption=""):
+    """Kirim foto ke chat bot (multipart). False bila bot belum diatur."""
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip().split(",")[0].strip()
+    if not token or not chat:
+        return False
+    api = (os.environ.get("TELEGRAM_API_URL", "").strip() or "https://api.telegram.org").rstrip("/")
+    boundary = "pocotui%d" % int(time.time() * 1000)
+    body = b"".join([
+        ("--%s\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n%s\r\n" % (boundary, chat)).encode(),
+        ("--%s\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n%s\r\n" % (boundary, caption)).encode(),
+        ("--%s\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"cctv.jpg\"\r\n"
+         "Content-Type: image/jpeg\r\n\r\n" % boundary).encode() + jpeg + b"\r\n",
+        ("--%s--\r\n" % boundary).encode()])
+    try:
+        request = urllib.request.Request("%s/bot%s/sendPhoto" % (api, token), data=body,
+                                         headers={"Content-Type": "multipart/form-data; boundary=" + boundary})
+        urllib.request.urlopen(request, timeout=60).read()
+        return True
+    except Exception:  # noqa
+        return False
+
+
 class Notifier:
     """Kirim notifikasi di thread latar, dengan jeda per jenis agar tidak membanjiri chat."""
 

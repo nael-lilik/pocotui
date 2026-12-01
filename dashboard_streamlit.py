@@ -1955,6 +1955,16 @@ def render_camera_adjust(prefix):
                                format_func={"auto": "Otomatis", "libcamera": "libcamera (kamera HP)",
                                             "v4l2": "V4L2 (webcam USB)"}.get,
                                help="Gambar magenta bergaris = data RAW sensor tanpa ISP: pilih libcamera.")
+            cams = info.get("cameras") or []
+            names = [""] + [c[0] for c in cams]
+            labels = dict(cams)
+            camera_name = st.selectbox("Kamera", names, index=names.index(cur["camera_name"]) if cur["camera_name"] in names else 0,
+                                       format_func=lambda n: labels.get(n, n) if n else "Bawaan (kamera pertama)",
+                                       help="Daftar dari `cam -l` (libcamera-tools); depan/belakang.")
+            c3, c4 = st.columns(2)
+            fps = c3.select_slider("FPS", [3, 5, 8, 10, 15], value=cur["camera_fps"])
+            quality = c4.radio("Kualitas", ["tinggi", "sedang", "hemat"], horizontal=True,
+                               index=["tinggi", "sedang", "hemat"].index(cur["camera_quality"]))
             brightness = st.slider("Kecerahan", -100, 100, cur["camera_brightness"], step=10)
             contrast = st.slider("Kontras (%)", 0, 200, cur["camera_contrast"], step=10)
             saturation = st.slider("Saturasi (%)", 0, 200, cur["camera_saturation"], step=10,
@@ -1964,10 +1974,48 @@ def render_camera_adjust(prefix):
             reset = c2.form_submit_button("Reset warna", use_container_width=True)
             if save or reset:
                 values = {"camera_rotate": rotate, "camera_resolution": resolution, "camera_backend": backend,
+                          "camera_name": camera_name, "camera_fps": fps, "camera_quality": quality,
                           "camera_brightness": 0 if reset else brightness,
                           "camera_contrast": 100 if reset else contrast,
                           "camera_saturation": 100 if reset else saturation}
                 submit(cur, values, "Pengaturan kamera diterapkan; kamera dimulai ulang.")
+
+
+def render_cctv(prefix):
+    """Mode CCTV (deteksi gerakan) + galeri foto kejadian."""
+    import html
+    info = control({"cmd": "camera", "action": "settings"})
+    if not info.get("ok"):
+        return
+    cur = info["settings"]
+    st.markdown("**🚨 Mode CCTV** — kamera tetap menyala; setiap gerakan difoto & disimpan")
+    if not info.get("pillow"):
+        st.caption("Butuh Pillow untuk deteksi gerakan (py3-pillow; ikut dipasang bersama libcamera).")
+    c1, c2, c3 = st.columns(3)
+    motion = c1.toggle("Deteksi gerakan", cur["cctv_motion"], key=prefix + "-motion")
+    notify = c2.toggle("Kirim ke Telegram", cur["cctv_notify"], key=prefix + "-notify")
+    sens = c3.select_slider("Sensitivitas", ["rendah", "sedang", "tinggi"], value=cur["cctv_sensitivity"],
+                            key=prefix + "-sens")
+    changed = {k: v for k, v in (("cctv_motion", motion), ("cctv_notify", notify), ("cctv_sensitivity", sens))
+               if cur[k] != v}
+    if changed:
+        action({"cmd": "set", "values": changed}, "Pengaturan CCTV disimpan.")
+    if motion:
+        st.caption("Kamera menyala terus (lebih boros baterai, HP bisa hangat). Jeda antar foto 60 detik.")
+    events = control({"cmd": "camera", "action": "events", "limit": 12}).get("events") or []
+    with st.expander("🖼️ Rekaman gerakan (%d terbaru)" % len(events), expanded=False):
+        if not events:
+            st.caption("Belum ada rekaman.")
+        cols = st.columns(3)
+        for i, event in enumerate(events):
+            with cols[i % 3]:
+                try:
+                    with open(event["path"], "rb") as f:
+                        st.image(f.read(), caption=html.escape(event["time"]), use_container_width=True)
+                except OSError:
+                    pass
+        if events and st.button("🗑 Hapus semua rekaman", key=prefix + "-clear"):
+            action({"cmd": "camera", "action": "clear_events"}, "Rekaman dihapus.")
 
 
 def render_kiosk_camera():
@@ -1991,9 +2039,12 @@ def render_kiosk_camera():
             else:
                 time.sleep(1.5)
                 st.rerun()
+        render_camera_adjust("cam")
+        render_cctv("cctv")
         return
     render_camera_live(info)
     render_camera_adjust("cam")
+    render_cctv("cctv")
     if st.button("⏹  Matikan kamera", key="k-cam-off", use_container_width=True):
         control({"cmd": "camera", "action": "stop"})
         time.sleep(1)

@@ -73,7 +73,7 @@ if [ "$UNINSTALL" = 1 ]; then
     "$PREFIX/bin/dashboard_streamlit.py" "$PREFIX/bin/dashboard.html" \
     "$PREFIX/bin/pocotui-dashboard" "$PREFIX/bin/pocotui_dashboard.py" \
     "$PREFIX/bin/camera_stream.py" "$PREFIX/bin/captive_portal.py" "$PREFIX/bin/telegram-bot" \
-    "$PREFIX/bin/kiosk.py" "$PREFIX/bin/pocotui-kiosk" "$PREFIX/bin/usb_installer.py" "$PREFIX/bin/usb_hid.py" "$PREFIX/bin/multiguna.py" "$PREFIX/bin/pkgmgr.py" "$PREFIX/bin/maptiles.py" "$PREFIX/bin/mediaplayer.py" "$PREFIX/bin/smsutil.py" "$PREFIX/bin/devicecare.py" "$PREFIX/bin/pocotui_watchdog.py" "$PREFIX/bin/watchdog.py" "$PREFIX/bin/audioctl.py" \
+    "$PREFIX/bin/kiosk.py" "$PREFIX/bin/pocotui-kiosk" "$PREFIX/bin/usb_installer.py" "$PREFIX/bin/usb_hid.py" "$PREFIX/bin/multiguna.py" "$PREFIX/bin/pkgmgr.py" "$PREFIX/bin/maptiles.py" "$PREFIX/bin/mediaplayer.py" "$PREFIX/bin/smsutil.py" "$PREFIX/bin/devicecare.py" "$PREFIX/bin/pocotui_watchdog.py" "$PREFIX/bin/watchdog.py" "$PREFIX/bin/audioctl.py" "$PREFIX/bin/cctv.py" \
     "$PREFIX/bin/pocotui_env.py"
   rm -f /root/.pocotui_dashboard_sessions.json
   if [ -f "$WATCHDOG_UNIT" ]; then
@@ -126,6 +126,8 @@ ensure_dep() {
 # Kamera HP (libcamera lewat GStreamer): dipasang bila fitur webcam (ffmpeg) sudah dipakai.
 install_camera() {
   if command -v ffmpeg >/dev/null 2>&1; then
+    ensure_dep cam libcamera-tools libcamera-tools
+    python3 -c "import PIL" 2>/dev/null || ensure_dep __pillow__ py3-pillow python3-pil
     ensure_dep gst-launch-1.0 "gstreamer-tools gst-plugins-base gst-plugins-good" \
       "gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good"
     if ! gst-inspect-1.0 libcamerasrc >/dev/null 2>&1; then
@@ -233,6 +235,7 @@ install -m 644 "$DIR/mediaplayer.py" "$PREFIX/bin/mediaplayer.py"
 install -m 644 "$DIR/smsutil.py" "$PREFIX/bin/smsutil.py"
 install -m 644 "$DIR/devicecare.py" "$PREFIX/bin/devicecare.py"
 install -m 644 "$DIR/audioctl.py" "$PREFIX/bin/audioctl.py"
+install -m 644 "$DIR/cctv.py" "$PREFIX/bin/cctv.py"
 install -m 755 "$DIR/pocotui_watchdog.py" "$PREFIX/bin/pocotui_watchdog.py"
 # watchdog.py versi sebelumnya menutupi library "watchdog" milik Streamlit (dashboard rusak): hapus.
 rm -f "$PREFIX/bin/watchdog.py"

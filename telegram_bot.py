@@ -653,6 +653,20 @@ def handle(text):
         return volume_command(t)
     if t in ("/foto", "foto", "/photo", "/cctv", "/snapshot"):
         return photo_command() or "📷 Foto terkirim."
+    if t in ("/cctv on", "/cctv off"):
+        result = tui_control({"cmd": "set", "values": {"cctv_motion": t.endswith("on")}})
+        return ("🚨 Mode CCTV %s." % ("AKTIF: gerakan difoto & dikirim ke sini" if t.endswith("on") else "mati")) \
+            if result.get("ok") else "❌ %s" % result.get("error", "gagal")
+    if t in ("/rekaman", "/cctv list"):
+        events = (tui_control({"cmd": "camera", "action": "events", "limit": 5}).get("events") or [])
+        if not events:
+            return "📭 Belum ada rekaman gerakan."
+        try:
+            with open(events[0]["path"], "rb") as f:
+                send_photo(f.read(), "🖼️ Rekaman terakhir %s" % events[0]["time"])
+        except OSError as error:
+            return "❌ %s" % error
+        return "Rekaman lain: " + ", ".join(e["time"][11:] for e in events[1:]) if len(events) > 1 else "OK"
     if t in ("/kamera on", "/kamera off", "/camera on", "/camera off"):
         result = tui_control({"cmd": "camera", "action": "start" if t.endswith("on") else "stop"})
         return ("📷 Kamera %s." % ("dinyalakan" if t.endswith("on") else "dimatikan")) if result.get("ok") \
@@ -673,7 +687,7 @@ def handle(text):
                 "/hotspot clients\n"
                 "/wifiscan\n/btscan\n/blescan\n"
                 "/containers\n/docker ps [-a] | images | stats --no-stream\n"
-                "/foto (foto kamera/CCTV)\n/volume [0-100|up|down|mute]\n/kamera on|off\n/sendsms <nomor> <pesan>\n/usage (pemakaian data)\n/apps (server & NAS)\n/remote (Tailscale)\n"
+                "/foto (foto kamera/CCTV)\n/cctv on|off (deteksi gerakan)\n/rekaman\n/volume [0-100|up|down|mute]\n/kamera on|off\n/sendsms <nomor> <pesan>\n/usage (pemakaian data)\n/apps (server & NAS)\n/remote (Tailscale)\n"
                 "/sms\n/lte\n/iso (unduh ISO untuk USB installer)\n/type <teks> /key <tombol> /mouse (keyboard & mouse USB)\n/ask <q>\n/llm [on|off|auto]\n/help\n"
                 "Atau tanya bebas: baterai, suhu, internet, klien, LTE, IP, RAM.")
     # Pertanyaan umum dijawab lokal dulu; LLM hanya untuk yang tidak dikenali.

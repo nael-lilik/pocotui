@@ -442,6 +442,23 @@ def handler_for(config):
 
 
 
+def start_cctv():
+    """Mode CCTV: kamera tetap menyala dan setiap gerakan difoto, disimpan, dan (opsional) dikirim ke Telegram."""
+    import cctv
+    notify = None
+    if os.environ.get("CCTV_NOTIFY", "1").strip() in ("1", "true", "yes", "on"):
+        def notify(frame, score):
+            try:
+                import multiguna
+                multiguna.telegram_photo(frame, "🚨 CCTV: gerakan terdeteksi (%d%%) %s" % (
+                    score * 100, time.strftime("%d-%m %H:%M:%S")))
+            except Exception as error:  # noqa
+                sys.stderr.write("CCTV notify: %s\n" % error)
+    watcher = cctv.CCTVWatcher(HUB, os.environ.get("CCTV_SENSITIVITY", "sedang"),
+                               cooldown=int(os.environ.get("CCTV_COOLDOWN", "60") or 60), notify=notify)
+    threading.Thread(target=watcher.run, daemon=True).start()
+
+
 def write_pid_file(path):
     """Tulis PID tanpa mengikuti symlink (aman untuk path di direktori bersama)."""
     try:
@@ -479,6 +496,8 @@ def main():
     )
     os.makedirs(os.path.dirname(pid_path), exist_ok=True)
     write_pid_file(pid_path)
+    if os.environ.get("CAMERA_MOTION", "0").strip() in ("1", "true", "yes", "on"):
+        start_cctv()
 
     def stop_server(_signum, _frame):
         threading.Thread(target=server.shutdown, daemon=True).start()
