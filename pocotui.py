@@ -67,6 +67,7 @@ except ImportError:
 
 load_project_env()
 import multiguna as mg  # noqa: E402  (butuh .env sudah dimuat)
+import pkgmgr  # noqa: E402
 APN = os.environ.get("APN", "")
 GPS_ENABLED_VALUE = os.environ.get("GPS_ENABLED", "1").strip().lower()
 if GPS_ENABLED_VALUE not in ("1", "true", "yes", "on", "0", "false", "no", "off"):
@@ -4125,8 +4126,8 @@ DEPENDENCIES = {
     "kiosk": {"label": "mode kiosk", "size": "bisa ratusan MB",
               "cmds": [["sway"], ["chromium", "chromium-browser", "firefox", "firefox-esr"],
                        ["seatd", "seatd-launch"], ["wvkbd-mobintl", "wvkbd-deskintl", "wvkbd"]],
-              "apk": ["sway", "wvkbd-mobintl", "chromium", "font-noto", "seatd"],
-              "apt": ["sway", "wvkbd", "chromium", "fonts-noto-core", "seatd"]},
+              "apk": ["sway", "wvkbd-mobintl", "chromium", "font-noto", "seatd", "ttyd"],
+              "apt": ["sway", "wvkbd", "chromium", "fonts-noto-core", "seatd", "ttyd"]},
     "dashboard": {"label": "web dashboard (Streamlit)", "size": "puluhan MB",
                   "cmds": [["streamlit"]], "apk": ["py3-pip"], "apt": ["python3-pip"],
                   "pip": ["streamlit"]},
@@ -4674,6 +4675,110 @@ def tailscale_service():
         sh("systemctl enable --now tailscaled", timeout=20)
 
 
+# ----------------------------------------------------------------------------
+# Paket sistem (apk/apt)
+# ----------------------------------------------------------------------------
+PKG_LABELS = {"install": "Memasang", "remove": "Menghapus", "upgrade": "Upgrade semua paket",
+              "refresh": "Memperbarui indeks paket"}
+
+
+def pkg_action(app, op, name=None, then=None):
+    """Jalankan operasi paket sebagai job; hasil dicatat untuk dashboard (app._pkg_last)."""
+    def fn():
+        try:
+            if app.demo:
+                time.sleep(1)
+                return "(demo) %s %s selesai" % (op, name or "")
+            if op == "install":
+                return pkgmgr.install(name)
+            if op == "remove":
+                return pkgmgr.remove(name)
+            if op == "upgrade":
+                return pkgmgr.upgrade_all()
+            return pkgmgr.refresh() or "indeks paket diperbarui"
+        except Exception as error:  # noqa
+            app._pkg_last = {"ok": False, "op": op, "name": name, "error": str(error)}
+            raise
+
+    def done(out):
+        app._pkg_last = {"ok": True, "op": op, "name": name, "output": out}
+        app.log("paket: %s %s selesai" % (op, name or ""))
+        app.toast("%s%s selesai" % (PKG_LABELS[op], " " + name if name else ""), "good", 5)
+        if then:
+            then(out)
+    app._pkg_last = {"ok": None, "op": op, "name": name}
+    app.job("%s%s" % (PKG_LABELS[op], " " + name if name else ""), fn, then=done)
+
+
+def pkg_menu(app):
+    def search(a):
+        def found(query):
+            try:
+                results = pkgmgr.search(query) if not a.demo else [
+                    {"name": "htop", "desc": "(demo) process viewer", "installed": False}]
+            except pkgmgr.PackageError as error:
+                a.toast(str(error), "bad", 6)
+                return
+            if not results:
+                a.toast("Tidak ada paket untuk '%s'" % query, "warn")
+                return
+            a.push(MenuScreen("Hasil: %s" % query, lambda a: [
+                Item(r["name"], lambda a, n=r["name"], i=r["installed"]: confirm(
+                    a, ("Hapus %s?" if i else "Pasang %s? (butuh internet)") % n,
+                    lambda: pkg_action(a, "remove" if i else "install", n)),
+                     value="terpasang" if r["installed"] else "", desc=r["desc"][:90])
+                for r in results]))
+        a.push(EditScreen("Cari paket", "", found, None, 50, "Huruf kecil, mis. htop, nano, vim"))
+
+    def installed(a):
+        names = pkgmgr.explicit() if not a.demo else ["htop", "nano"]
+        a.push(MenuScreen("Dipasang manual (%d)" % len(names), lambda a: [
+            Item(n, lambda a, n=n: confirm(a, "Hapus paket %s?" % n, lambda: pkg_action(a, "remove", n)),
+                 desc="Tekan untuk menghapus") for n in names] or [Item("(kosong)", lambda a: None)]))
+
+    def build(a):
+        return [
+            Item("Manajer paket", lambda a: None, value=pkgmgr.manager() or "tidak ada"),
+            Item("Cari & pasang paket", search),
+            Item("Paket dipasang manual", installed, desc="Lihat & hapus paket yang dipasang sendiri"),
+            Item("Perbarui indeks paket", lambda a: pkg_action(a, "refresh")),
+            Item("Upgrade semua paket", lambda a: confirm(
+                a, "Upgrade semua paket sistem? (bisa lama, butuh internet)", lambda: pkg_action(a, "upgrade")),
+                 desc="apk upgrade / apt-get upgrade"),
+        ]
+    return MenuScreen("Paket sistem", build)
+
+
+def control_pkg(app, request):
+    """Dashboard: cari/pasang/hapus paket (thread koneksi; operasi panjang lewat job)."""
+    action = request.get("action", "info")
+    try:
+        if action == "info":
+            if app.demo:
+                return {"ok": True, "manager": pkgmgr.manager() or "demo", "explicit": ["htop", "nano"],
+                        "upgradable": [], "last": getattr(app, "_pkg_last", None), "busy": app.busy}
+            return {"ok": True, "manager": pkgmgr.manager(), "explicit": pkgmgr.explicit(),
+                    "upgradable": pkgmgr.upgradable() if request.get("upgradable") else None,
+                    "last": getattr(app, "_pkg_last", None), "busy": app.busy}
+        if action == "search":
+            if app.demo:
+                return {"ok": True, "results": [{"name": "htop", "version": "3.3", "desc": "(demo) process viewer",
+                                                 "installed": False}]}
+            return {"ok": True, "results": pkgmgr.search(request.get("query"))}
+        if action in ("install", "remove", "upgrade", "refresh"):
+            name = None
+            if action in ("install", "remove"):
+                name = pkgmgr.validate(request.get("name"), removing=action == "remove")
+            if app.busy:
+                return {"ok": False, "error": "sedang sibuk: %s" % app.busy}
+            app._pkg_last = {"ok": None, "op": action, "name": name}
+            app.post(lambda: pkg_action(app, action, name))
+            return {"ok": True}
+    except pkgmgr.PackageError as error:
+        return {"ok": False, "error": str(error)}
+    return {"ok": False, "error": "aksi tidak dikenal"}
+
+
 def multiguna_menu(app):
     def build(a):
         ad = mg.adblock_status()
@@ -4793,6 +4898,8 @@ def main_menu(app):
             Section("Sistem"),
             Item("Pengaturan", lambda a: a.push(settings_menu(a)),
                  desc="WiFi/AP, tampilan, daya"),
+            Item("Paket sistem", lambda a: a.push(pkg_menu(a)),
+                 desc="Cari, pasang, hapus, upgrade paket (apk/apt)"),
             Item("Update POCO-TUI", lambda a: a.push(update_menu(a)),
                  desc="Cek dan pasang versi baru"),
             Item("Sistem", lambda a: a.push(system_menu(a)),
@@ -5442,7 +5549,7 @@ def control_power(app, action, confirm):
 
 
 # Dijalankan di thread koneksi (bukan thread utama) karena bisa lambat: mmcli, git fetch.
-CONTROL_BACKGROUND = {"log", "lte", "sms", "update_check", "update_info", "hid", "mg"}
+CONTROL_BACKGROUND = {"log", "lte", "sms", "update_check", "update_info", "hid", "mg", "pkg"}
 
 
 def control_usb(app, request):
@@ -5513,6 +5620,8 @@ def control_dispatch(app, request):
     cmd = request.get("cmd")
     if cmd == "mg":
         return control_mg(app, request)
+    if cmd == "pkg":
+        return control_pkg(app, request)
     if cmd == "hid":
         return control_hid(app, request)
     if cmd == "hid_toggle":

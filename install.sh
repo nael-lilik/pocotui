@@ -71,7 +71,7 @@ if [ "$UNINSTALL" = 1 ]; then
     "$PREFIX/bin/dashboard_streamlit.py" "$PREFIX/bin/dashboard.html" \
     "$PREFIX/bin/pocotui-dashboard" "$PREFIX/bin/pocotui_dashboard.py" \
     "$PREFIX/bin/camera_stream.py" "$PREFIX/bin/captive_portal.py" "$PREFIX/bin/telegram-bot" \
-    "$PREFIX/bin/kiosk.py" "$PREFIX/bin/pocotui-kiosk" "$PREFIX/bin/usb_installer.py" "$PREFIX/bin/usb_hid.py" "$PREFIX/bin/multiguna.py" \
+    "$PREFIX/bin/kiosk.py" "$PREFIX/bin/pocotui-kiosk" "$PREFIX/bin/usb_installer.py" "$PREFIX/bin/usb_hid.py" "$PREFIX/bin/multiguna.py" "$PREFIX/bin/pkgmgr.py" \
     "$PREFIX/bin/pocotui_env.py"
   rm -f /root/.pocotui_dashboard_sessions.json
   if [ -f "$DASHBOARD_UNIT" ]; then
@@ -142,6 +142,7 @@ if [ "$UPDATE" = 1 ]; then
       ensure_dep "seatd|seatd-launch" seatd seatd
       ensure_dep sway sway sway
       ensure_dep "wvkbd-mobintl|wvkbd" wvkbd-mobintl wvkbd
+      ensure_dep ttyd ttyd ttyd
     fi
     install_multiguna
   fi
@@ -173,11 +174,11 @@ fi
 if [ "$KIOSK" = 1 ]; then
   echo "[*] Memasang paket mode kiosk (sway, wvkbd, chromium, seatd; bisa ratusan MB)"
   if command -v apk >/dev/null 2>&1; then
-    for p in sway wvkbd-mobintl chromium font-noto seatd; do
+    for p in sway wvkbd-mobintl chromium font-noto seatd ttyd; do
       apk add --no-cache "$p" >/dev/null 2>&1 && echo "    + $p" || echo "    ! lewati $p (tidak ada/gagal)"
     done
   elif command -v apt-get >/dev/null 2>&1; then
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sway wvkbd chromium fonts-noto-core seatd >/dev/null \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sway wvkbd chromium fonts-noto-core seatd ttyd >/dev/null \
       && echo "    + cage chromium" || echo "    ! gagal memasang paket kiosk"
   fi
 fi
@@ -195,6 +196,7 @@ install -m 644 "$DIR/kiosk.py" "$PREFIX/bin/kiosk.py"
 install -m 644 "$DIR/usb_installer.py" "$PREFIX/bin/usb_installer.py"
 install -m 644 "$DIR/usb_hid.py" "$PREFIX/bin/usb_hid.py"
 install -m 644 "$DIR/multiguna.py" "$PREFIX/bin/multiguna.py"
+install -m 644 "$DIR/pkgmgr.py" "$PREFIX/bin/pkgmgr.py"
 mkdir -p /var/lib/pocotui/iso; chmod 755 /var/lib/pocotui/iso
 install -m 755 "$DIR/kiosk.py" "$PREFIX/bin/pocotui-kiosk"
 install -m 644 "$DIR/camera_stream.py" "$PREFIX/bin/camera_stream.py"

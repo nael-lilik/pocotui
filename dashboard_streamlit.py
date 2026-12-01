@@ -487,7 +487,81 @@ def action(request, success):
 
 
 SETTINGS_SECTIONS = ["WiFi", "Jaringan", "Klien", "SMS & LTE", "Sistem & daya", "Webcam", "USB installer",
-                     "Keyboard & mouse", "Multi-guna", "Update", "Log"]
+                     "Keyboard & mouse", "Multi-guna", "Paket", "Update", "Log"]
+
+
+def render_pkg_tab(busy, prefix="pkg"):
+    """Pengelola paket sistem (apk/apt): cari, pasang, hapus, upgrade."""
+    info = control({"cmd": "pkg", "action": "info"}, timeout=40)
+    if not info.get("ok"):
+        st.warning(info.get("error", "Gagal membaca info paket"))
+        return
+    if not info.get("manager"):
+        st.warning("Manajer paket (apk/apt) tidak ditemukan.")
+        return
+    last = info.get("last") or {}
+    if last.get("ok") is None and last:
+        st.info("⏳ %s %s… (%s)" % (last.get("op"), last.get("name") or "", info.get("busy") or "menunggu"))
+        time.sleep(2)
+        st.rerun()
+    elif last.get("ok") is False:
+        st.error("Gagal %s %s: %s" % (last.get("op"), last.get("name") or "", last.get("error", "")))
+    elif last.get("ok"):
+        st.success("Selesai: %s %s" % (last.get("op"), last.get("name") or ""))
+        if last.get("op") == "upgrade" and last.get("output"):
+            with st.expander("Keluaran upgrade"):
+                st.code(last["output"], language=None)
+    st.caption("Manajer paket: %s · paket inti sistem/POCO-TUI tidak bisa dihapus dari sini." % info["manager"])
+
+    with st.form(prefix + "-search"):
+        c1, c2 = st.columns([3, 1])
+        query = c1.text_input("Cari paket", placeholder="mis. htop, nano, vim, nmap",
+                              label_visibility="collapsed")
+        if c2.form_submit_button("Cari", use_container_width=True) and query:
+            st.session_state[prefix + "-results"] = control(
+                {"cmd": "pkg", "action": "search", "query": query.strip().lower()}, timeout=90)
+    result = st.session_state.get(prefix + "-results")
+    if result:
+        if not result.get("ok"):
+            st.error(result.get("error", "pencarian gagal"))
+        elif not result["results"]:
+            st.caption("Tidak ada hasil.")
+        for item in (result or {}).get("results", [])[:25]:
+            c1, c2 = st.columns([3, 1])
+            c1.markdown("**%s** %s  \n%s" % (item["name"], item.get("version", ""), item.get("desc", "")))
+            if item["installed"]:
+                if c2.button("Hapus", key="%s-rm-%s" % (prefix, item["name"]), disabled=busy,
+                             use_container_width=True):
+                    st.session_state.pop(prefix + "-results", None)
+                    action({"cmd": "pkg", "action": "remove", "name": item["name"]}, "Menghapus %s…" % item["name"])
+            elif c2.button("Pasang", key="%s-in-%s" % (prefix, item["name"]), type="primary", disabled=busy,
+                           use_container_width=True):
+                st.session_state.pop(prefix + "-results", None)
+                action({"cmd": "pkg", "action": "install", "name": item["name"]}, "Memasang %s…" % item["name"])
+
+    c1, c2, c3 = st.columns(3)
+    if c1.button("Perbarui indeks", key=prefix + "-refresh", disabled=busy, use_container_width=True):
+        action({"cmd": "pkg", "action": "refresh"}, "Memperbarui indeks paket…")
+    if c2.button("Cek upgrade", key=prefix + "-check", use_container_width=True):
+        st.session_state[prefix + "-upg"] = control({"cmd": "pkg", "action": "info", "upgradable": True}, timeout=150)
+    if c3.button("Upgrade semua", key=prefix + "-upgrade", type="primary", disabled=busy, use_container_width=True):
+        st.session_state[prefix + "-confirm"] = True
+    if st.session_state.get(prefix + "-confirm"):
+        st.warning("Upgrade semua paket sistem? Bisa lama dan butuh internet; jangan matikan HP.")
+        d1, d2 = st.columns(2)
+        if d1.button("Ya, upgrade", key=prefix + "-yes", type="primary", use_container_width=True):
+            st.session_state.pop(prefix + "-confirm", None)
+            action({"cmd": "pkg", "action": "upgrade"}, "Upgrade semua paket berjalan (bisa lama)…")
+        if d2.button("Batal", key=prefix + "-no", use_container_width=True):
+            st.session_state.pop(prefix + "-confirm", None)
+            st.rerun()
+    upg = st.session_state.get(prefix + "-upg")
+    if upg and upg.get("ok"):
+        names = upg.get("upgradable") or []
+        st.caption("%d paket bisa di-upgrade%s" % (len(names), ": " + ", ".join(names[:30]) if names else ""))
+
+    with st.expander("Paket dipasang manual (%d)" % len(info["explicit"])):
+        st.write(", ".join(info["explicit"]) or "(kosong)")
 
 
 def mg_bytes(n):
@@ -824,6 +898,9 @@ def render_settings():
 
     if section == "Multi-guna":
         render_mg_tab(busy, status)
+
+    if section == "Paket":
+        render_pkg_tab(busy)
 
 
 def render_modem_tab():
@@ -1336,7 +1413,26 @@ def render_kiosk_live():
             for c in clients[:8]), unsafe_allow_html=True)
 
 
-KIOSK_PAGES = ["🏠 Beranda", "📶 WiFi", "👥 Klien", "🔆 Layar & daya", "🔌 USB"]
+KIOSK_PAGES = ["🏠 Beranda", "📶 WiFi", "👥 Klien", "🔆 Layar & daya", "🔌 USB", "📦 Paket", "💻 Terminal"]
+TERMINAL_PORT = 7681
+
+
+def render_kiosk_terminal():
+    """Terminal web (ttyd) yang dijalankan kiosk.py, hanya di 127.0.0.1 HP ini."""
+    import socket as _socket
+    host = (st.context.headers.get("Host") or "").split(":")[0]
+    if host not in ("127.0.0.1", "localhost"):
+        st.info("Terminal hanya tersedia di layar HP (mode kiosk). Dari perangkat lain gunakan SSH.")
+        return
+    try:
+        with _socket.create_connection(("127.0.0.1", TERMINAL_PORT), timeout=1):
+            pass
+    except OSError:
+        st.warning("Terminal belum berjalan. Pasang ttyd (apk add ttyd) lalu masuk ulang ke mode kiosk.")
+        return
+    st.caption("Login dengan user & sandi HP. Keyboard: VOL+ · root: pakai sudo/doas setelah login.")
+    import streamlit.components.v1 as components
+    components.iframe("http://127.0.0.1:%d/" % TERMINAL_PORT, height=640)
 
 
 def kiosk_flash():
@@ -1506,6 +1602,8 @@ def render_kiosk():
     if page == KIOSK_PAGES[0]:
         render_kiosk_live()
         render_kiosk_join()
+    elif page == "💻 Terminal":
+        render_kiosk_terminal()
     else:
         status = control({"cmd": "status"})
         if not status.get("ok"):
@@ -1524,6 +1622,8 @@ def render_kiosk():
                 render_kiosk_clients(status, busy)
             elif page == KIOSK_PAGES[3]:
                 render_kiosk_device(status, busy)
+            elif page == "📦 Paket":
+                render_pkg_tab(busy, prefix="k-pkg")
             else:
                 render_usb_tab(busy)
                 st.divider()
