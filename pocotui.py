@@ -3972,6 +3972,8 @@ def restart_flag_path():
 
 def request_update_restart(app):
     """Tandai bahwa versi baru terpasang; TUI memulai ulang dirinya begitu tidak sibuk."""
+    if app.demo:
+        return                               # update palsu di mode demo: jangan restart
     try:
         write_private(restart_flag_path(), str(int(time.time())))
     except OSError:
@@ -4182,6 +4184,17 @@ def usb_status(app):
         return {"active": False, "error": str(error)}
 
 
+def usb_tracked(app, fn):
+    """Catat hasil operasi USB agar dashboard tahu sukses/gagal (job async)."""
+    def wrapped():
+        try:
+            return fn()
+        except Exception as error:  # noqa
+            app._usb_last = {"ok": False, "error": str(error)}
+            raise
+    return wrapped
+
+
 def usb_attach(app, path, mode, then=None):
     def fn():
         if app.demo:
@@ -4193,9 +4206,10 @@ def usb_attach(app, path, mode, then=None):
     def done(status):
         app.log("USB installer aktif: %s (%s)" % (os.path.basename(status.get("file", "")), mode))
         app.toast("USB installer aktif: colokkan HP ke PC", "good", 6)
+        app._usb_last = {"ok": True, "message": "ISO dipasang; colokkan HP ke PC lalu boot dari USB."}
         if then:
             then(status)
-    app.job("Memasang ISO ke USB", fn, then=done)
+    app.job("Memasang ISO ke USB", usb_tracked(app, fn), then=done)
 
 
 def usb_detach(app, then=None):
@@ -4208,9 +4222,10 @@ def usb_detach(app, then=None):
     def done(status):
         app.log("USB installer dilepas")
         app.toast("USB installer dilepas", "good")
+        app._usb_last = {"ok": True, "message": "ISO dilepas dari USB."}
         if then:
             then(status)
-    app.job("Melepas USB installer", fn, then=done)
+    app.job("Melepas USB installer", usb_tracked(app, fn), then=done)
 
 
 def usb_images(app):
@@ -4512,9 +4527,10 @@ def network_menu(app):
         opts = [("auto (ikuti rute kernel/LTE)", "auto")] + [(n, n) for n in upstream_candidates(a)]
         def pick(v):
             changed = v != a.cfg["upstream"]
-            set_cfg(a, "upstream", v, note=False)
+            later = bool(changed and a.hs.state == "on" and a.busy)
+            set_cfg(a, "upstream", v, note=later)     # sibuk: tampilkan petunjuk "perlu restart"
             # Aturan forward firewall dipasang per upstream saat start: terapkan langsung.
-            if changed and a.hs.state == "on":
+            if changed and a.hs.state == "on" and not later:
                 restart_hotspot(a)
         a.push(chooser(a, "Interface upstream", opts, a.cfg["upstream"], pick))
 
@@ -5004,10 +5020,15 @@ def control_update_run(app):
     return {"ok": True}
 
 
+HID_ACTIVE_LOCK = threading.Lock()
+
+
 def restart_blocker(app):
     """Alasan TUI tidak boleh dimulai ulang sekarang (exec mematikan thread job di tengah jalan)."""
     if app.busy:
         return "sedang sibuk: %s" % app.busy
+    if getattr(app, "hid_active", 0):
+        return "sedang mengirim input keyboard/mouse"
     if app.hs.state in ("starting", "stopping"):
         return "hotspot sedang %s" % ("menyala" if app.hs.state == "starting" else "dimatikan")
     return None
@@ -5054,7 +5075,8 @@ def control_usb(app, request):
             images, error_text = [], str(error)
         else:
             error_text = None
-        return {"ok": True, "status": usb_status(app), "images": images, "error": error_text}
+        return {"ok": True, "status": usb_status(app), "images": images, "error": error_text,
+                "busy": app.busy, "last": getattr(app, "_usb_last", None)}
     if app.busy:
         return {"ok": False, "error": "sedang sibuk: %s" % app.busy}
     if action == "attach":
@@ -5066,10 +5088,12 @@ def control_usb(app, request):
                 usb_module().validate_image(path)
             except Exception as error:  # noqa
                 return {"ok": False, "error": str(error)}
+        app._usb_last = {"ok": None}
         usb_attach(app, path, mode)
         app.log("dashboard web memasang ISO %s" % os.path.basename(str(path)))
         return {"ok": True}
     if action == "detach":
+        app._usb_last = {"ok": None}
         usb_detach(app)
         return {"ok": True}
     return {"ok": False, "error": "aksi USB tidak dikenal"}
@@ -5081,6 +5105,10 @@ def control_hid(app, request):
         return {"ok": True, "status": hid_status(app)}
     if action in ("enable", "disable"):
         return {"ok": False, "error": "gunakan perintah hid_toggle"}
+    if app.busy:
+        return {"ok": False, "error": "sedang sibuk: %s" % app.busy}
+    with HID_ACTIVE_LOCK:
+        app.hid_active = getattr(app, "hid_active", 0) + 1
     try:
         if action == "type":
             hid_send(app, "type", text=str(request.get("text", "")))
@@ -5096,6 +5124,9 @@ def control_hid(app, request):
             return {"ok": False, "error": "aksi tidak dikenal"}
     except (ValueError, TypeError, OSError, RuntimeError) as error:
         return {"ok": False, "error": str(error)}
+    finally:
+        with HID_ACTIVE_LOCK:
+            app.hid_active -= 1
     return {"ok": True}
 
 
@@ -5966,7 +5997,7 @@ def main():
         pass
     finally:
         app.shutdown()
-    if app.restart_requested:
+    if app.restart_requested and not app.kiosk_requested:
         # Jalankan ulang TUI (mis. setelah update); hotspot tetap berjalan dan diadopsi lagi.
         os.execv(sys.executable, [sys.executable, os.path.abspath(sys.argv[0])] + sys.argv[1:])
     if app.kiosk_requested:

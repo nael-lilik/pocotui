@@ -788,11 +788,18 @@ def render_usb_tab(busy):
         st.warning(info.get("error", "Gagal membaca status USB"))
         return
     status, images = info["status"], info["images"]
+    last = info.get("last") or {}
+    if last.get("ok") is None and "last" in info and last:
+        st.info("⏳ Sedang memproses USB... (%s)" % (info.get("busy") or "menunggu"))
+        time.sleep(1.5)
+        st.rerun()
+    elif last.get("ok") is False:
+        st.error("Gagal: %s" % last.get("error", ""))
     if status.get("active"):
         st.success("AKTIF: %s sebagai %s" % (os.path.basename(status.get("file", "")),
                                              "CD-ROM" if status.get("mode") == "cdrom" else "USB disk"))
         if st.button("Lepas dari USB", disabled=busy):
-            action({"cmd": "usb", "action": "detach"}, "ISO dilepas dari USB.")
+            action({"cmd": "usb", "action": "detach"}, "Melepas ISO...")
     elif status.get("error"):
         st.warning("USB gadget: %s" % status["error"])
     if not images:
@@ -809,17 +816,25 @@ def render_usb_tab(busy):
         if st.form_submit_button("Aktifkan" if not status.get("active") else "Ganti ISO", type="primary",
                                  disabled=busy):
             action({"cmd": "usb", "action": "attach", "path": images[choice]["path"], "mode": mode},
-                   "ISO dipasang; colokkan HP ke PC lalu boot dari USB.")
+                   "Memasang ISO...")
 
 
-def hid_result(result):
-    if not result.get("ok"):
+def hid_result(result, rerun=True):
+    """Simpan error lalu render ulang agar pesan tampil untuk aksi ini, bukan aksi berikutnya."""
+    ok = bool(result.get("ok"))
+    if not ok:
         st.session_state["hid_error"] = result.get("error", "gagal")
+    if rerun:
+        st.rerun()
+    return ok
 
 
 def render_hid_tab(busy):
     st.markdown("HP tampil di PC sebagai **keyboard & mouse USB** standar (berfungsi juga di BIOS/UEFI).")
     info = control({"cmd": "hid", "action": "status"})
+    if not info.get("ok"):
+        st.warning(info.get("error", "Gagal membaca status keyboard & mouse"))
+        return
     status = info.get("status") or {}
     if not status.get("active"):
         st.info("Keyboard & mouse USB belum aktif.")
@@ -836,9 +851,10 @@ def render_hid_tab(busy):
                             placeholder="Teks dikirim sebagai ketikan (tata letak US)")
         enter = st.checkbox("Tekan Enter setelahnya")
         if st.form_submit_button("Kirim ketikan", type="primary") and text:
-            hid_result(control({"cmd": "hid", "action": "type", "text": text}, timeout=120))
-            if enter:
+            ok = hid_result(control({"cmd": "hid", "action": "type", "text": text}, timeout=120), rerun=False)
+            if ok and enter:
                 hid_result(control({"cmd": "hid", "action": "key", "combo": "enter"}))
+            st.rerun()
 
     st.markdown("**Tombol**")
     rows = [["esc", "tab", "enter", "backspace", "delete"],

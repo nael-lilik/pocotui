@@ -33,8 +33,9 @@ def iso_dirs():
     dirs = []
     for pattern in patterns:
         for path in sorted(glob.glob(pattern)):
-            if os.path.isdir(path) and path not in dirs:
-                dirs.append(os.path.realpath(path))
+            real = os.path.realpath(path)
+            if os.path.isdir(real) and real not in dirs:
+                dirs.append(real)
     return dirs
 
 
@@ -162,7 +163,8 @@ class Gadget:
         self.rebind(gadget, remove)
         if own and not remaining():
             # Gadget buatan kita tanpa fungsi lain: lepas dan bersihkan.
-            self.write(os.path.join(gadget, "UDC"), "")
+            if self.read(os.path.join(gadget, "UDC")):
+                self.write(os.path.join(gadget, "UDC"), "")
             for path in (os.path.join(gadget, "configs", "c.1", "strings", "0x409"),
                          os.path.join(gadget, "configs", "c.1"),
                          os.path.join(gadget, "strings", "0x409"), gadget):
@@ -204,8 +206,14 @@ class Gadget:
         try:
             change()
         finally:
-            if udc:
+            # Kernel menolak bind gadget yang konfigurasinya tanpa fungsi (EINVAL).
+            if udc and self.linked_functions(gadget):
                 self.write(udc_file, udc)
+
+    @staticmethod
+    def linked_functions(gadget):
+        return [p for p in glob.glob(os.path.join(gadget, "configs", "*", "*"))
+                if os.path.islink(p)]
 
     def remove_dir(self, path):
         # configfs: rmdir pada direktori fungsi sudah cukup (lun.0 grup bawaan). Di luar configfs

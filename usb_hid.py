@@ -6,8 +6,10 @@ termasuk di BIOS/UEFI. Laporan HID ditulis ke /dev/hidgN; perangkat itu muncul s
 terikat ke controller USB. Tata letak keyboard: US (QWERTY), sama dengan default kebanyakan PC.
 """
 
+import fcntl
 import os
 import select
+import threading
 import time
 
 import usb_installer
@@ -58,6 +60,29 @@ for plain, shifted, code in (("-", "_", 0x2d), ("=", "+", 0x2e), ("[", "{", 0x2f
     CHARS[shifted] = (MOD["shift"], code)
 
 MAX_TEXT = 2000
+MAX_MOVE = 4000                 # batas gerak mouse per perintah (piksel relatif)
+_LOCK = threading.Lock()        # TUI/dashboard (thread) — antar-proses memakai flock di bawah
+LOCK_FILE = os.environ.get("POCOTUI_HID_LOCK", "/run/pocotui-hid.lock")
+
+
+class _Session:
+    """Satu penulis HID pada satu waktu (thread + proses lain seperti bot Telegram)."""
+    def __enter__(self):
+        _LOCK.acquire()
+        self.fd = None
+        try:
+            self.fd = os.open(LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+            fcntl.flock(self.fd, fcntl.LOCK_EX)
+        except OSError:
+            if self.fd is not None:
+                os.close(self.fd)
+            self.fd = None
+        return self
+
+    def __exit__(self, *exc):
+        if self.fd is not None:
+            os.close(self.fd)
+        _LOCK.release()
 
 
 class HIDError(RuntimeError):
@@ -161,11 +186,23 @@ class HID:
     def press(self, modifier, keys, hold=0.02):
         self.write(KBD_FUNCTION, kbd_report(modifier, keys))
         time.sleep(hold)
-        self.write(KBD_FUNCTION, kbd_report())             # lepas semua tombol
+        self.release()
+
+    def release(self):
+        """Lepas semua tombol; dicoba ulang agar tombol tidak tertahan (auto-repeat) di PC."""
+        for attempt in range(5):
+            try:
+                self.write(KBD_FUNCTION, kbd_report())
+                return
+            except HIDError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.05)
 
     def key(self, combo):
         modifier, keys = parse_combo(combo)
-        self.press(modifier, keys)
+        with _Session():
+            self.press(modifier, keys)
 
     def type_text(self, text):
         if len(text) > MAX_TEXT:
@@ -173,14 +210,20 @@ class HID:
         unknown = sorted({ch for ch in text if ch not in CHARS})
         if unknown:
             raise HIDError("karakter tidak didukung tata letak US: %s" % " ".join(unknown[:10]))
-        for ch in text:
-            modifier, code = CHARS[ch]
-            self.press(modifier, [code], hold=0.008)
-            time.sleep(0.004)
+        with _Session():
+            for ch in text:
+                modifier, code = CHARS[ch]
+                self.press(modifier, [code], hold=0.008)
+                time.sleep(0.004)
 
     def mouse(self, dx=0, dy=0, wheel=0, buttons=0):
         """Gerak relatif; langkah besar dipecah menjadi beberapa laporan (maks ±127 per laporan)."""
-        dx, dy = int(dx), int(dy)
+        dx = max(-MAX_MOVE, min(MAX_MOVE, int(dx)))
+        dy = max(-MAX_MOVE, min(MAX_MOVE, int(dy)))
+        with _Session():
+            self._move(dx, dy, wheel, buttons)
+
+    def _move(self, dx, dy, wheel, buttons):
         while True:
             sx, sy = max(-127, min(127, dx)), max(-127, min(127, dy))
             self.write(MOUSE_FUNCTION, mouse_report(buttons, sx, sy, wheel))
@@ -192,6 +235,10 @@ class HID:
         mask = {"left": 1, "right": 2, "middle": 4}.get(button)
         if not mask:
             raise HIDError("tombol mouse tidak dikenal")
+        with _Session():
+            self._click(mask, double)
+
+    def _click(self, mask, double):
         for _ in range(2 if double else 1):
             self.write(MOUSE_FUNCTION, mouse_report(mask))
             time.sleep(0.03)

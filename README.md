@@ -128,6 +128,7 @@ meng-commit file ini; jika token pernah masuk Git, cabut/rotasi token tersebut.
 | `KIOSK_COMPOSITOR` | otomatis | `sway` (sentuh + keyboard virtual) atau `cage` (sentuh saja) |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | kosong | Wajib untuk bot Telegram |
 | `TELEGRAM_ALLOWED_USER_ID` | kosong | ID akun yang diizinkan bila bot dipakai di grup |
+| `TELEGRAM_API_URL` | `https://api.telegram.org` | Local Bot API Server untuk kiriman file sampai 2 GB |
 | `BOT_LLM` | `auto` | `auto` (LLM hanya bila dikonfigurasi), `off`, `on` |
 | `OLLAMA_URL` / `OLLAMA_MODEL` | — | LLM lokal (Ollama) |
 | `REMOTE_URL` / `LLM_MODEL` / `LLM_API_KEY` | — | LLM remote (API kompatibel OpenAI) |
@@ -274,8 +275,15 @@ Bila sudah ada gadget USB aktif (mis. jaringan USB postmarketOS untuk SSH lewat 
 `mass_storage` ditambahkan ke gadget itu; jaringan USB terputus sebentar saat ISO dipasang/dilepas. Bila
 belum ada, POCO-TUI membuat gadget sendiri. Butuh kernel dengan `libcomposite` dan `usb_f_mass_storage`.
 
-**Unduh ISO lewat Telegram**: lampiran Telegram untuk bot dibatasi 20 MB, jadi kirim URL: `/iso <url>`
-(opsional nama file dan SHA-256 untuk verifikasi). Perintah lain: `/iso list`, `/iso status`, `/iso batal`,
+**Unduh ISO lewat Telegram**, dua cara:
+
+- **Link**: `/iso <url> [nama.iso] [sha256]`. HP mengunduh langsung dari URL; cocok untuk ISO besar.
+- **Kirim file** `.iso`/`.img` ke chat bot (caption opsional berisi SHA-256). Bot API resmi Telegram hanya
+  mengizinkan bot mengunduh file **sampai 20 MB**. Untuk file sampai **2 GB**, jalankan
+  [Local Bot API Server](https://github.com/tdlib/telegram-bot-api) (`telegram-bot-api --local`) dan atur
+  `TELEGRAM_API_URL` (mis. `http://127.0.0.1:8081`); bot lalu menyalin file langsung dari disk server itu.
+  File yang terlalu besar ditolak dengan penjelasan pilihannya.
+ Perintah lain: `/iso list`, `/iso status`, `/iso batal`,
 `/iso hapus <nama.iso>`. Unduhan disimpan sebagai `.part` dan baru dipindahkan bila lengkap (dan
 checksum cocok); ruang kosong diperiksa sebelum mulai.
 
