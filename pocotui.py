@@ -1167,6 +1167,10 @@ class Hotspot:
         if freq < 3000:
             channel = 14 if freq == 2484 else (freq - 2407) // 5
             return "2.4", channel
+        if freq >= 5925:
+            # 6 GHz: AP tidak bisa ikut channel ini (hostapd menolak), satu radio dipakai bersama.
+            raise RuntimeError("WiFi upstream memakai 6 GHz; AP tidak bisa berjalan di radio yang sama. "
+                               "Sambungkan upstream ke 2.4/5 GHz atau pakai mode AP langsung tanpa upstream WiFi")
         return "5", (freq - 5000) // 5
 
     def set_client_route(self, upstream, ap):
@@ -1521,11 +1525,13 @@ class Hotspot:
             self._cleanup(self.ap or ap, quiet=True)
             self.ap = ap
             self.virtual_created = virtual
-            self.route_subnet = str(self.net())
             os.makedirs(RUN, exist_ok=True)
             up = self.upstream_iface(ap) if c["upstream"] == "auto" else c["upstream"]
             up_rule = None if c["upstream"] == "auto" else c["upstream"]
             self.avoid_upstream_overlap(ap)
+            # Setelah avoid_upstream_overlap: subnet bisa dipindah karena bentrok dengan LAN upstream,
+            # dan ip rule/route harus memakai subnet yang benar-benar dipakai.
+            self.route_subnet = str(self.net())
             app.log("AP=%s upstream=%s" % (ap, up or "(belum ada)"))
 
             if virtual:
@@ -1574,7 +1580,11 @@ class Hotspot:
                 tail = rd("%s/hostapd.log" % RUN).splitlines()[-1:] or [out[-100:]]
                 raise RuntimeError("hostapd gagal: %s" % tail[0][-90:])
             ok = False
-            for _ in range(10):
+            # Channel DFS 5 GHz (52-144): hostapd wajib memantau radar (CAC) minimal 60 detik dulu.
+            dfs = self.eff and self.eff[0] == "5" and 52 <= int(self.eff[1]) <= 144
+            if dfs:
+                app.log("channel %s DFS: menunggu pemeriksaan radar (~60 detik)" % self.eff[1])
+            for _ in range(150 if dfs else 10):
                 time.sleep(0.5)
                 rc, out = self.cli("status")
                 if "state=ENABLED" in out:
@@ -1813,7 +1823,13 @@ class UpstreamMonitor(threading.Thread):
         freq = hs.sta_freq(phy)
         if not freq:
             return
-        radio = hs.radio_for_frequency(freq)
+        try:
+            radio = hs.radio_for_frequency(freq)
+        except RuntimeError as error:
+            if self.last_radio_warning != "6ghz":
+                self.last_radio_warning = "6ghz"
+                self.app.log("PERINGATAN: %s" % error)
+            return
         if radio == hs.eff:
             self.last_radio_warning = None
             return
@@ -1924,7 +1940,12 @@ class Stats(threading.Thread):
         # jaringan
         cn = net_counters()
         ap = hs.ap or hs.ap_iface()
-        up = hs.upstream_iface(ap) if ap else None
+        # Saat hotspot hidup, upstream sebenarnya dipilih UpstreamMonitor (termasuk failover saat WiFi
+        # tersambung tapi gagal probe internet); jangan pilih ulang di sini.
+        if hs.state == "on" and hs.active_upstream:
+            up = hs.active_upstream
+        else:
+            up = hs.upstream_iface(ap) if ap else None
 
         def rate(iface):
             if not iface or iface not in cn:
@@ -4199,7 +4220,13 @@ def network_menu(app):
 
     def pick_up(a):
         opts = [("auto (ikuti rute kernel/LTE)", "auto")] + [(n, n) for n in upstream_candidates(a)]
-        a.push(chooser(a, "Interface upstream", opts, a.cfg["upstream"], lambda v: set_cfg(a, "upstream", v)))
+        def pick(v):
+            changed = v != a.cfg["upstream"]
+            set_cfg(a, "upstream", v, note=False)
+            # Aturan forward firewall dipasang per upstream saat start: terapkan langsung.
+            if changed and a.hs.state == "on":
+                restart_hotspot(a)
+        a.push(chooser(a, "Interface upstream", opts, a.cfg["upstream"], pick))
 
     def pick_sub(a):
         a.push(chooser(a, "Subnet hotspot", [(s, s) for s in SUBNETS], a.cfg["subnet"], lambda v: set_cfg(a, "subnet", v)))
@@ -4412,10 +4439,18 @@ UPSTREAM_EXCLUDED = ("docker", "veth", "br-", "virbr", "tun", "tap")
 
 def upstream_candidates(app):
     """Interface yang boleh jadi upstream: sama untuk menu TUI, dashboard web, dan validasinya."""
-    ap = app.hs.ap or app.hs.ap_iface()
+    # phy_iface() menjalankan `iw dev` (bisa lambat); fungsi ini dipanggil dari thread utama TUI
+    # untuk tiap status dashboard, jadi hasilnya di-cache sebentar.
+    cached = getattr(app, "_phy_cache", None)
+    if cached and time.monotonic() - cached[0] < 30:
+        phy = cached[1]
+    else:
+        phy = app.hs.phy_iface()
+        app._phy_cache = (time.monotonic(), phy)
+    ap = app.hs.ap or (app.cfg["ap_name"] if app.cfg["virtual_ap"] else phy)
     blocked = {ap, app.cfg["ap_name"]}
     if not app.cfg["virtual_ap"]:
-        blocked.add(app.hs.phy_iface())          # AP langsung di wlan: radio itu sendiri bukan upstream
+        blocked.add(phy)                          # AP langsung di wlan: radio itu sendiri bukan upstream
     return [n for n in list_ifaces() if n not in blocked and not n.startswith(UPSTREAM_EXCLUDED)]
 
 
@@ -4833,7 +4868,9 @@ class ControlServer(threading.Thread):
                 if started:
                     done.wait(30)                    # sudah berjalan: tunggu hasil sebenarnya
                 if not done.is_set():
-                    box["reply"] = {"ok": False, "error": "TUI tidak merespons; permintaan dibatalkan"}
+                    box["reply"] = {"ok": False, "error": (
+                        "TUI masih memproses permintaan; cek lagi sebentar lagi" if started
+                        else "TUI tidak merespons; permintaan dibatalkan")}
             self.reply(conn, box["reply"])
 
     @staticmethod
@@ -5216,6 +5253,16 @@ class App:
         if (to and not self.display.blanked and now - self.last_input > to
                 and not self.busy and self.battery_low_since is None):
             self.blank_screen()
+        if (self.hs.state == "on" and not self.demo and self.cfg["captive_portal"] and not self.busy
+                and not self.hs.pid("captive") and now - getattr(self, "_captive_restart_at", 0) > 30):
+            # Portal mati sementara firewall tetap mengalihkan port 80: klien tidak bisa login sama sekali.
+            self._captive_restart_at = now
+            self.log("captive portal berhenti; menjalankan ulang")
+            try:
+                self.hs.start_captive_portal()
+            except Exception as error:  # noqa
+                self.log("ERR captive portal: %s" % error)
+                self.toast("Captive portal gagal dijalankan ulang", "bad", 6)
         if self.hs.state == "on" and not self.demo and not (self.hs.pid("hostapd") and self.hs.pid("dnsmasq")):
             self.hs.state, self.hs.error = "error", "proses hostapd/dnsmasq berhenti"
             self.log("ERR hostapd/dnsmasq berhenti tiba-tiba")
@@ -5292,8 +5339,20 @@ class App:
                         if rc:
                             raise RuntimeError(output or "perintah shutdown gagal")
 
+                    def attempt():
+                        try:
+                            poweroff()
+                        except Exception:
+                            # Coba lagi 60 detik kemudian (bila baterai masih rendah), bukan menyerah.
+                            def retry():
+                                self.battery_shutdown_started = False
+                                self.battery_shutdown_deadline = time.monotonic() + 60
+                                self.battery_last_notice = None
+                            self.post(retry)
+                            raise
+
                     self.log("shutdown perangkat dimulai karena baterai <=15%")
-                    self.job("Shutdown baterai rendah", poweroff,
+                    self.job("Shutdown baterai rendah", attempt,
                              then=lambda _: setattr(self, "running", False))
         else:
             if self.battery_low_since is not None or self.battery_shutdown_deadline is not None:
