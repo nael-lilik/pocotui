@@ -204,8 +204,8 @@ Menu > **Multi-guna** (juga di dashboard web > Pengaturan > Multi-guna):
 | Monitoring | Pemakaian data harian/bulanan dari interface upstream, kuota bulanan, **notifikasi Telegram** (hotspot error, perangkat baru, kuota 80%/100%, update terpasang) |
 | Akses jarak jauh | **Tailscale**: bekerja walau LTE di belakang CGNAT, tanpa port forward; bisa dijadikan exit node |
 
-Butuh: `podman` untuk app server (`apk add podman`), `tc` (iproute2) untuk batas kecepatan, `tailscale` untuk akses
-jarak jauh. Bot Telegram: `/usage`, `/apps`, `/remote`.
+Paket `tc` (iproute2-tc), `podman`, dan `tailscale` dipasang otomatis oleh `install.sh` dan oleh update; bila masih
+kurang, TUI menawarkan pemasangan saat fitur dibuka. Bot Telegram: `/usage`, `/apps`, `/remote`.
 
 ### Update otomatis berkala
 

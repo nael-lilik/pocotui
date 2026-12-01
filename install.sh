@@ -111,6 +111,21 @@ ensure_dep() {
   fi
 }
 
+# Fitur multi-guna: tc (batas kecepatan), podman (app server & NAS), tailscale (akses jarak jauh).
+install_multiguna() {
+  ensure_dep tc "iproute2-tc" iproute2
+  ensure_dep "podman|docker" podman podman
+  ensure_dep tailscale tailscale tailscale
+  if command -v tailscaled >/dev/null 2>&1; then
+    if command -v rc-update >/dev/null 2>&1; then
+      rc-update add tailscale default >/dev/null 2>&1 || true
+      rc-service tailscale start >/dev/null 2>&1 || true
+    elif command -v systemctl >/dev/null 2>&1; then
+      systemctl enable --now tailscaled >/dev/null 2>&1 || true
+    fi
+  fi
+}
+
 if [ "$UPDATE" = 1 ]; then
   # Update tidak memperbarui paket yang sudah ada, tetapi memasang dependensi yang baru dibutuhkan
   # versi ini (dan paket fitur yang sudah dipakai, mis. seatd untuk kiosk yang sudah terpasang).
@@ -128,6 +143,7 @@ if [ "$UPDATE" = 1 ]; then
       ensure_dep sway sway sway
       ensure_dep "wvkbd-mobintl|wvkbd" wvkbd-mobintl wvkbd
     fi
+    install_multiguna
   fi
 elif [ "$PACKAGES" = 1 ]; then
   echo "[1/3] Memasang paket"
@@ -149,6 +165,7 @@ elif [ "$PACKAGES" = 1 ]; then
   else
     echo "    Manajer paket tidak dikenal. Pasang manual: python3 hostapd dnsmasq iptables(atau nftables) iproute2 [qrencode]"
   fi
+  install_multiguna
 else
   echo "[1/3] Lewati paket (--no-packages)"
 fi

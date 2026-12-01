@@ -4134,6 +4134,11 @@ DEPENDENCIES = {
     "qr": {"label": "kode QR", "cmds": [["qrencode"]], "apk": ["libqrencode-tools"], "apt": ["qrencode"]},
     "snort": {"label": "Snort", "cmds": [["snort"]], "apk": ["snort"], "apt": ["snort"]},
     "suricata": {"label": "Suricata", "cmds": [["suricata"]], "apk": ["suricata"], "apt": ["suricata"]},
+    "tc": {"label": "batas kecepatan", "cmds": [["tc"]], "apk": ["iproute2-tc"], "apt": ["iproute2"]},
+    "podman": {"label": "server & NAS (podman)", "size": "puluhan MB", "cmds": [["podman", "docker"]],
+               "apk": ["podman"], "apt": ["podman"]},
+    "tailscale": {"label": "akses jarak jauh (Tailscale)", "cmds": [["tailscale"]],
+                  "apk": ["tailscale"], "apt": ["tailscale"]},
 }
 
 
@@ -4661,6 +4666,14 @@ def tailscale_menu(app):
     return MenuScreen("Akses jarak jauh", build)
 
 
+def tailscale_service():
+    """Pastikan daemon tailscaled jalan (baru dipasang lewat menu)."""
+    if which("rc-service"):
+        sh("rc-update add tailscale default; rc-service tailscale start", timeout=20)
+    elif which("systemctl"):
+        sh("systemctl enable --now tailscaled", timeout=20)
+
+
 def multiguna_menu(app):
     def build(a):
         ad = mg.adblock_status()
@@ -4672,13 +4685,13 @@ def multiguna_menu(app):
                  desc="Iklan & pelacak diblokir untuk semua klien hotspot"),
             Item("Perbarui daftar blokir", lambda a: mg_adblock_update(a),
                  desc="Unduh daftar terbaru (StevenBlack hosts)"),
-            Item("Batas kecepatan klien", lambda a: a.push(limits_menu(a)),
+            Item("Batas kecepatan klien", lambda a: require_deps(a, "tc", lambda: a.push(limits_menu(a))),
                  value="%d klien" % len(a.cfg["speed_limits"]) if a.cfg["speed_limits"] else "",
                  desc="Batasi unduh/unggah per perangkat"),
             Section("Server & NAS"),
         ]
         for key, spec in mg.CATALOG.items():
-            items.append(Item(spec["name"], lambda a, k=key: a.push(app_menu(a, k)),
+            items.append(Item(spec["name"], lambda a, k=key: require_deps(a, "podman", lambda: a.push(app_menu(a, k))),
                               value={"running": "BERJALAN", "stopped": "berhenti"}.get(states.get(key), ""),
                               desc=spec["desc"]))
         if error:
@@ -4695,7 +4708,8 @@ def multiguna_menu(app):
             Item("Notifikasi Telegram", lambda a: toggle(a, "notify_telegram", note=False),
                  value="ON" if a.cfg["notify_telegram"] else "mati",
                  desc="Baterai lemah, hotspot error, perangkat baru, kuota"),
-            Item("Akses jarak jauh (Tailscale)", lambda a: a.push(tailscale_menu(a)),
+            Item("Akses jarak jauh (Tailscale)",
+                 lambda a: require_deps(a, "tailscale", lambda: (a.demo or tailscale_service(), a.push(tailscale_menu(a)))),
                  desc="Akses HP & app server dari mana saja"),
         ]
         return items
