@@ -1413,7 +1413,114 @@ def render_kiosk_live():
             for c in clients[:8]), unsafe_allow_html=True)
 
 
-KIOSK_PAGES = ["🏠 Beranda", "📶 WiFi", "👥 Klien", "🔆 Layar & daya", "🔌 USB", "📦 Paket", "💻 Terminal"]
+KIOSK_PAGES = ["🏠 Beranda", "📷 Kamera", "📶 WiFi", "👥 Klien", "🔆 Layar & daya", "🔌 USB", "📦 Paket",
+               "💻 Terminal"]
+
+
+class CameraFeed:
+    """Satu pembaca MJPEG di proses dashboard: kiosk (dan dashboard dari perangkat lain) melihat kamera
+    tanpa login kamera terpisah. Berhenti sendiri bila tidak dilihat selama 15 detik (ffmpeg ikut berhenti)."""
+
+    def __init__(self):
+        import threading
+        self.lock = threading.Lock()
+        self.frame = None
+        self.error = None
+        self.seen = 0.0
+        self.thread = None
+        self.frames = 0
+
+    def latest(self, info):
+        self.seen = time.monotonic()
+        with self.lock:
+            if not self.thread or not self.thread.is_alive():
+                import threading
+                self.error = None
+                self.thread = threading.Thread(target=self.run, args=(dict(info),), daemon=True)
+                self.thread.start()
+        return self.frame, self.error
+
+    def run(self, info):
+        import base64
+        import ssl as _ssl
+        import urllib.request
+        scheme = "https" if info.get("tls") else "http"
+        request = urllib.request.Request("%s://127.0.0.1:%d/stream.mjpg" % (scheme, info["port"]))
+        if info.get("password"):
+            token = base64.b64encode(("%s:%s" % (info["user"], info["password"])).encode()).decode()
+            request.add_header("Authorization", "Basic " + token)
+        context = None
+        if scheme == "https":                       # sertifikat self-signed, hanya loopback
+            context = _ssl.create_default_context()
+            context.check_hostname = False
+            context.verify_mode = _ssl.CERT_NONE
+        try:
+            with urllib.request.urlopen(request, timeout=10, context=context) as response:
+                buffer = b""
+                while time.monotonic() - self.seen < 15:
+                    chunk = response.read(16384)
+                    if not chunk:
+                        break
+                    buffer += chunk
+                    end = buffer.rfind(b"\xff\xd9")
+                    start = buffer.rfind(b"\xff\xd8", 0, end) if end > 0 else -1
+                    if start >= 0:
+                        self.frame = buffer[start:end + 2]
+                        self.frames += 1
+                        buffer = buffer[end + 2:]
+                    elif len(buffer) > 4 * 1024 * 1024:
+                        buffer = b""
+        except Exception as error:  # noqa
+            message = str(error)
+            if "503" in message:
+                message = "kamera sedang dipakai viewer lain (satu viewer saja)"
+            elif "401" in message:
+                message = "login kamera ditolak"
+            self.error = message
+        self.frame = None if self.error else self.frame
+
+
+@st.cache_resource
+def camera_feed():
+    return CameraFeed()
+
+
+@st.fragment(run_every=0.4)
+def render_camera_live(info):
+    frame, error = camera_feed().latest(info)
+    if error:
+        st.error("Kamera: %s" % error)
+    elif frame:
+        st.image(frame, use_container_width=True)
+        st.download_button("📸  Simpan foto", frame, file_name=time.strftime("kamera-%Y%m%d-%H%M%S.jpg"),
+                           mime="image/jpeg", use_container_width=True, key="k-cam-save")
+    else:
+        st.info("⏳ Menyambungkan kamera…")
+
+
+def render_kiosk_camera():
+    info = control({"cmd": "camera"})
+    if not info.get("ok"):
+        st.error(info.get("error", "Gagal membaca status kamera"))
+        return
+    if not info["device_exists"]:
+        st.warning("Device kamera tidak ditemukan: %s (atur CAMERA_DEVICE di .env)" % info["device"])
+    if not info["running"]:
+        st.info("Server kamera mati.")
+        if st.button("📷  Nyalakan kamera", type="primary", key="k-cam-on", use_container_width=True):
+            result = control({"cmd": "camera", "action": "start"})
+            if not result.get("ok"):
+                st.error(result.get("error", "gagal"))
+            else:
+                time.sleep(1.5)
+                st.rerun()
+        return
+    render_camera_live(info)
+    if st.button("⏹  Matikan kamera", key="k-cam-off", use_container_width=True):
+        control({"cmd": "camera", "action": "stop"})
+        time.sleep(1)
+        st.rerun()
+    st.caption("Satu viewer: selama tampil di sini, viewer kamera lain ditolak. Kamera memakai baterai.")
 TERMINAL_PORT = 7681
 
 
@@ -1604,6 +1711,8 @@ def render_kiosk():
         render_kiosk_join()
     elif page == "💻 Terminal":
         render_kiosk_terminal()
+    elif page == "📷 Kamera":
+        render_kiosk_camera()
     else:
         status = control({"cmd": "status"})
         if not status.get("ok"):
@@ -1616,11 +1725,11 @@ def render_kiosk():
             if status.get("busy"):
                 st.info("POCO-TUI sedang: %s" % status["busy"])
             kiosk_restart_hint(status, busy)
-            if page == KIOSK_PAGES[1]:
+            if page == "📶 WiFi":
                 render_kiosk_wifi(status, busy)
-            elif page == KIOSK_PAGES[2]:
+            elif page == "👥 Klien":
                 render_kiosk_clients(status, busy)
-            elif page == KIOSK_PAGES[3]:
+            elif page == "🔆 Layar & daya":
                 render_kiosk_device(status, busy)
             elif page == "📦 Paket":
                 render_pkg_tab(busy, prefix="k-pkg")
