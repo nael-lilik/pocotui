@@ -4268,6 +4268,97 @@ def usb_menu(app):
     return MenuScreen("USB installer (ISO)", build)
 
 
+# ----------------------------------------------------------------------------
+# Keyboard & mouse USB (usb_hid.py)
+# ----------------------------------------------------------------------------
+def hid_module():
+    import usb_hid
+    return usb_hid
+
+
+def hid_status(app):
+    if app.demo:
+        return getattr(app, "_demo_hid", {"active": False})
+    try:
+        return hid_module().HID().status()
+    except OSError as error:
+        return {"active": False, "error": str(error)}
+
+
+def hid_toggle(app, enable):
+    def fn():
+        if app.demo:
+            app._demo_hid = {"active": enable, "bound": enable}
+            return app._demo_hid
+        hid = hid_module().HID()
+        return hid.enable() if enable else hid.disable()
+
+    def done(_):
+        app.log("keyboard & mouse USB %s" % ("aktif" if enable else "dimatikan"))
+        app.toast("Keyboard & mouse USB %s" % ("aktif: colokkan ke PC" if enable else "dimatikan"), "good", 5)
+    app.job("%s keyboard & mouse USB" % ("Mengaktifkan" if enable else "Mematikan"), fn, then=done)
+
+
+def hid_send(app, kind, **args):
+    """Kirim input ke PC. Dipakai TUI (lewat job) dan kanal kontrol (thread koneksi)."""
+    if app.demo:
+        app.log("(demo) HID %s %s" % (kind, args))
+        return
+    hid = hid_module().HID()
+    if kind == "type":
+        hid.type_text(args["text"])
+    elif kind == "key":
+        hid.key(args["combo"])
+    elif kind == "mouse":
+        hid.mouse(dx=args.get("dx", 0), dy=args.get("dy", 0), wheel=args.get("wheel", 0))
+    elif kind == "click":
+        hid.click(args.get("button", "left"), double=bool(args.get("double")))
+    else:
+        raise ValueError("jenis input tidak dikenal")
+
+
+HID_QUICK_KEYS = [("Enter", "enter"), ("Esc", "esc"), ("Tab", "tab"), ("Spasi", "space"),
+                  ("Ctrl+Alt+Del", "ctrl+alt+del"), ("Alt+Tab", "alt+tab"), ("Win/Super", "win"),
+                  ("Atas", "up"), ("Bawah", "down"), ("Kiri", "left"), ("Kanan", "right"),
+                  ("F2 (BIOS)", "f2"), ("F12 (menu boot)", "f12"), ("Del (BIOS)", "del")]
+
+
+def hid_menu(app):
+    def send_key(a, combo):
+        a.job("Mengirim %s" % combo, lambda: hid_send(a, "key", combo=combo),
+              then=lambda _: a.toast("Terkirim: %s" % combo, "good", 2))
+
+    def type_text(a):
+        a.push(EditScreen("Ketik ke PC", "", lambda text: a.job(
+            "Mengetik ke PC", lambda: hid_send(a, "type", text=text),
+            then=lambda _: a.toast("Teks terkirim", "good", 2)), None, 200,
+            "Teks dikirim sebagai ketikan keyboard (tata letak US)"))
+
+    def build(a):
+        status = hid_status(a)
+        items = [Item("Status", lambda a: None, value=lambda a: "AKTIF" if status.get("active") else "mati")]
+        if not status.get("active"):
+            items.append(Item("Aktifkan keyboard & mouse", lambda a: hid_toggle(a, True),
+                              desc="HP tampil di PC sebagai keyboard + mouse USB"))
+        else:
+            items.append(Item("Ketik teks ke PC", type_text, desc="Ketik dengan tombol HP, kirim sebagai ketikan"))
+            items.append(Section("Tombol cepat"))
+            for label, combo in HID_QUICK_KEYS:
+                items.append(Item(label, lambda a, c=combo: send_key(a, c)))
+            items.append(Section("Lainnya"))
+            items.append(Item("Matikan keyboard & mouse", lambda a: hid_toggle(a, False), danger=True))
+        items.append(Item("Bantuan", lambda a: a.push(TextView("Keyboard & mouse USB", [
+            "", "  HP tampil di PC sebagai keyboard & mouse USB",
+            "  standar (berfungsi juga di BIOS/UEFI).", "",
+            "  Kendali lengkap (teks, tombol, mouse):",
+            "  dashboard web > Pengaturan > Keyboard & mouse",
+            "  atau bot Telegram: /type, /key, /mouse.", "",
+            "  Jaringan USB (SSH lewat kabel) putus sebentar",
+            "  saat diaktifkan/dimatikan."]))))
+        return items
+    return MenuScreen("Keyboard & mouse USB", build)
+
+
 def services_menu(app):
     return MenuScreen("Monitoring & layanan", lambda a: [
         Item("Snort", lambda a: a.push(snort_menu(a))),
@@ -4278,6 +4369,7 @@ def services_menu(app):
         Item("Web dashboard", lambda a: a.push(dashboard_menu(a))),
         Item("Webcam / CCTV", lambda a: a.push(camera_menu(a))),
         Item("USB installer (ISO)", lambda a: a.push(usb_menu(a))),
+        Item("Keyboard & mouse USB", lambda a: a.push(hid_menu(a))),
     ])
 
 
@@ -4304,6 +4396,9 @@ def main_menu(app):
             Item("USB installer (ISO)", lambda a: a.push(usb_menu(a)),
                  value=lambda a: "AKTIF" if usb_status(a).get("active") else "",
                  desc="HP sebagai flashdisk/CD berisi ISO untuk PC"),
+            Item("Keyboard & mouse USB", lambda a: a.push(hid_menu(a)),
+                 value=lambda a: "AKTIF" if hid_status(a).get("active") else "",
+                 desc="HP sebagai keyboard/mouse untuk PC (juga di BIOS)"),
             Item("Monitoring & layanan", lambda a: a.push(services_menu(a)),
                  desc="LTE, GPS, webcam, dashboard web, Snort/Suricata"),
             Section("Sistem"),
@@ -4947,7 +5042,7 @@ def control_power(app, action, confirm):
 
 
 # Dijalankan di thread koneksi (bukan thread utama) karena bisa lambat: mmcli, git fetch.
-CONTROL_BACKGROUND = {"log", "lte", "sms", "update_check", "update_info"}
+CONTROL_BACKGROUND = {"log", "lte", "sms", "update_check", "update_info", "hid"}
 
 
 def control_usb(app, request):
@@ -4980,8 +5075,39 @@ def control_usb(app, request):
     return {"ok": False, "error": "aksi USB tidak dikenal"}
 
 
+def control_hid(app, request):
+    action = request.get("action", "status")
+    if action == "status":
+        return {"ok": True, "status": hid_status(app)}
+    if action in ("enable", "disable"):
+        return {"ok": False, "error": "gunakan perintah hid_toggle"}
+    try:
+        if action == "type":
+            hid_send(app, "type", text=str(request.get("text", "")))
+        elif action == "key":
+            hid_send(app, "key", combo=str(request.get("combo", "")))
+        elif action == "mouse":
+            hid_send(app, "mouse", dx=int(request.get("dx", 0)), dy=int(request.get("dy", 0)),
+                     wheel=int(request.get("wheel", 0)))
+        elif action == "click":
+            hid_send(app, "click", button=str(request.get("button", "left")),
+                     double=bool(request.get("double")))
+        else:
+            return {"ok": False, "error": "aksi tidak dikenal"}
+    except (ValueError, TypeError, OSError, RuntimeError) as error:
+        return {"ok": False, "error": str(error)}
+    return {"ok": True}
+
+
 def control_dispatch(app, request):
     cmd = request.get("cmd")
+    if cmd == "hid":
+        return control_hid(app, request)
+    if cmd == "hid_toggle":
+        if app.busy:
+            return {"ok": False, "error": "sedang sibuk: %s" % app.busy}
+        hid_toggle(app, bool(request.get("enable")))
+        return {"ok": True}
     if cmd == "usb":
         return control_usb(app, request)
     if cmd == "wifi_join":

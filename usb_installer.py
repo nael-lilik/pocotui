@@ -109,12 +109,67 @@ class Gadget:
                 return gadget
         return None
 
-    def our_gadget(self):
-        """Gadget yang memuat fungsi kita (bisa gadget sistem atau gadget milik POCO-TUI)."""
+    def gadget_with(self, function):
+        """Gadget yang memuat fungsi tertentu (gadget sistem atau gadget milik POCO-TUI)."""
         for gadget in self.gadgets():
-            if os.path.isdir(os.path.join(gadget, "functions", FUNCTION)):
+            if os.path.isdir(os.path.join(gadget, "functions", function)):
                 return gadget
         return None
+
+    def our_gadget(self):
+        return self.gadget_with(FUNCTION)
+
+    # -- fungsi gadget umum (dipakai mass storage dan HID keyboard/mouse) -----------------------
+    def add_functions(self, functions):
+        """functions: {nama: configure(path_fungsi)}. Ditambahkan ke gadget aktif, atau gadget
+        POCO-TUI dibuat bila belum ada. Satu kali rebind untuk semua fungsi."""
+        if not self.available():
+            raise USBError("USB gadget (configfs) tidak tersedia di kernel ini")
+        gadget = self.active_gadget() or self.gadget_with(next(iter(functions))) or self.create_own_gadget()
+
+        def add():
+            config = self.first_config(gadget)
+            for name, configure in functions.items():
+                path = os.path.join(gadget, "functions", name)
+                os.makedirs(path, exist_ok=True)
+                configure(path)
+                link = os.path.join(config, name)
+                if not os.path.lexists(link):
+                    os.symlink(path, link)
+
+        self.rebind(gadget, add)
+        return gadget
+
+    def remove_functions(self, names, before_remove=None):
+        """Lepas fungsi dari gadget; gadget POCO-TUI dihapus bila tidak tersisa fungsi lain."""
+        gadget = next((g for g in map(self.gadget_with, names) if g), None)
+        if not gadget:
+            return
+
+        def remove():
+            for name in names:
+                path = os.path.join(gadget, "functions", name)
+                if not os.path.isdir(path):
+                    continue
+                if before_remove:
+                    before_remove(path)
+                for link in glob.glob(os.path.join(gadget, "configs", "*", name)):
+                    os.unlink(link)
+                self.remove_dir(path)
+
+        own = os.path.basename(gadget) == OWN_GADGET
+        remaining = lambda: [f for f in os.listdir(os.path.join(gadget, "functions"))]  # noqa: E731
+        self.rebind(gadget, remove)
+        if own and not remaining():
+            # Gadget buatan kita tanpa fungsi lain: lepas dan bersihkan.
+            self.write(os.path.join(gadget, "UDC"), "")
+            for path in (os.path.join(gadget, "configs", "c.1", "strings", "0x409"),
+                         os.path.join(gadget, "configs", "c.1"),
+                         os.path.join(gadget, "strings", "0x409"), gadget):
+                try:
+                    os.rmdir(path)
+                except OSError:
+                    pass
 
     def first_config(self, gadget):
         configs = sorted(glob.glob(os.path.join(gadget, "configs", "*")))
@@ -134,7 +189,7 @@ class Gadget:
         self.write(os.path.join(gadget, "bcdUSB"), "0x0200")
         strings = os.path.join(gadget, "strings", "0x409")
         self.write(os.path.join(strings, "manufacturer"), "POCO-TUI")
-        self.write(os.path.join(strings, "product"), "POCO-TUI Installer Disk")
+        self.write(os.path.join(strings, "product"), "POCO-TUI USB")
         self.write(os.path.join(strings, "serialnumber"), "pocotui0001")
         self.first_config(gadget)
         return gadget
@@ -195,10 +250,8 @@ class Gadget:
                 self.write(os.path.join(lun, "file"), image)
                 return self.status()
             self.detach()
-        gadget = self.active_gadget() or self.create_own_gadget()
-        function = os.path.join(gadget, "functions", FUNCTION)
 
-        def add():
+        def configure(function):
             lun = os.path.join(function, "lun.0")
             os.makedirs(lun, exist_ok=True)        # configfs membuat lun.0 sendiri; aman bila sudah ada
             self.write(os.path.join(function, "stall"), "1")
@@ -207,41 +260,17 @@ class Gadget:
             self.write(os.path.join(lun, "cdrom"), "1" if mode == "cdrom" else "0")
             self.write(os.path.join(lun, "nofua"), "1")
             self.write(os.path.join(lun, "file"), image)
-            link = os.path.join(self.first_config(gadget), FUNCTION)
-            if not os.path.lexists(link):
-                os.symlink(function, link)
 
-        self.rebind(gadget, add)
+        self.add_functions({FUNCTION: configure})
         return self.status()
 
     def detach(self):
-        gadget = self.our_gadget()
-        if not gadget:
-            return {"active": False}
-        function = os.path.join(gadget, "functions", FUNCTION)
-
-        def remove():
-            lun = os.path.join(function, "lun.0")
+        def eject(function):
             try:
-                self.write(os.path.join(lun, "file"), "")
+                self.write(os.path.join(function, "lun.0", "file"), "")
             except OSError:
                 pass
-            for link in glob.glob(os.path.join(gadget, "configs", "*", FUNCTION)):
-                os.unlink(link)
-            self.remove_dir(function)
-
-        own = os.path.basename(gadget) == OWN_GADGET
-        self.rebind(gadget, remove)
-        if own:
-            # Gadget buatan kita tanpa fungsi lain: lepas dan bersihkan.
-            self.write(os.path.join(gadget, "UDC"), "")
-            for path in (os.path.join(gadget, "configs", "c.1", "strings", "0x409"),
-                         os.path.join(gadget, "configs", "c.1"),
-                         os.path.join(gadget, "strings", "0x409"), gadget):
-                try:
-                    os.rmdir(path)
-                except OSError:
-                    pass
+        self.remove_functions([FUNCTION], before_remove=eject)
         return {"active": False}
 
 

@@ -457,10 +457,47 @@ def iso_command(text):
          if url.lower().startswith("http://") and not sha256 else "")
 
 
+# ------------------------------------------------------------- keyboard & mouse USB
+def hid_command(text):
+    """/type <teks>, /key <kombinasi>, /mouse <dx> <dy> | click [right|double]."""
+    try:
+        import usb_hid
+    except ImportError:
+        return "Modul usb_hid tidak ditemukan; perbarui POCO-TUI."
+    hid = usb_hid.HID()
+    if not hid.status().get("active"):
+        return "Keyboard & mouse USB belum aktif. Aktifkan dari TUI atau dashboard web."
+    cmd, _, rest = text.partition(" ")
+    try:
+        if cmd == "/type":
+            if not rest:
+                return "Format: /type <teks>"
+            hid.type_text(rest)
+            return "⌨️ Terketik %d karakter" % len(rest)
+        if cmd == "/key":
+            if not rest:
+                return "Format: /key ctrl+alt+del | enter | f12 | win+r ..."
+            hid.key(rest.strip())
+            return "⌨️ %s" % rest.strip()
+        parts = rest.split()
+        if parts and parts[0] == "click":
+            button = "right" if "right" in parts else "left"
+            hid.click(button, double="double" in parts)
+            return "🖱 klik %s%s" % (button, " ganda" if "double" in parts else "")
+        if len(parts) == 2:
+            hid.mouse(dx=int(parts[0]), dy=int(parts[1]))
+            return "🖱 gerak %s %s" % (parts[0], parts[1])
+        return "Format: /mouse <dx> <dy> | /mouse click [right] [double]"
+    except (usb_hid.HIDError, ValueError, OSError) as error:
+        return "❌ %s" % error
+
+
 def handle(text):
     t = text.lower().strip()
     if t == "/iso" or t.startswith("/iso "):
         return iso_command(text.strip())
+    if t.split(" ", 1)[0] in ("/type", "/key", "/mouse"):
+        return hid_command(text.strip())
     if t in ("/status", "status"):
         return system_status()
     if t in ("/hotspot on", "hotspot on", "/hotspot off", "hotspot off",
@@ -504,7 +541,7 @@ def handle(text):
                 "/hotspot clients\n"
                 "/wifiscan\n/btscan\n/blescan\n"
                 "/containers\n/docker ps [-a] | images | stats --no-stream\n"
-                "/sms\n/lte\n/iso (unduh ISO untuk USB installer)\n/ask <q>\n/llm [on|off|auto]\n/help\n"
+                "/sms\n/lte\n/iso (unduh ISO untuk USB installer)\n/type <teks> /key <tombol> /mouse (keyboard & mouse USB)\n/ask <q>\n/llm [on|off|auto]\n/help\n"
                 "Atau tanya bebas: baterai, suhu, internet, klien, LTE, IP, RAM.")
     # Pertanyaan umum dijawab lokal dulu; LLM hanya untuk yang tidak dikenali.
     # Dengan LLM aktif, hanya pertanyaan pendek yang dijawab lokal (lihat local_answer).

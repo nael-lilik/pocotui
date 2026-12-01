@@ -487,7 +487,7 @@ def action(request, success):
 
 
 SETTINGS_SECTIONS = ["WiFi", "Jaringan", "Klien", "SMS & LTE", "Sistem & daya", "Webcam", "USB installer",
-                     "Update", "Log"]
+                     "Keyboard & mouse", "Update", "Log"]
 
 
 def render_settings():
@@ -679,6 +679,9 @@ def render_settings():
     if section == "USB installer":
         render_usb_tab(busy)
 
+    if section == "Keyboard & mouse":
+        render_hid_tab(busy)
+
     if section == "Update":
         render_update_tab(busy)
 
@@ -807,6 +810,78 @@ def render_usb_tab(busy):
                                  disabled=busy):
             action({"cmd": "usb", "action": "attach", "path": images[choice]["path"], "mode": mode},
                    "ISO dipasang; colokkan HP ke PC lalu boot dari USB.")
+
+
+def hid_result(result):
+    if not result.get("ok"):
+        st.session_state["hid_error"] = result.get("error", "gagal")
+
+
+def render_hid_tab(busy):
+    st.markdown("HP tampil di PC sebagai **keyboard & mouse USB** standar (berfungsi juga di BIOS/UEFI).")
+    info = control({"cmd": "hid", "action": "status"})
+    status = info.get("status") or {}
+    if not status.get("active"):
+        st.info("Keyboard & mouse USB belum aktif.")
+        if st.button("Aktifkan keyboard & mouse", type="primary", disabled=busy):
+            action({"cmd": "hid_toggle", "enable": True}, "Keyboard & mouse USB diaktifkan.")
+        return
+    error = st.session_state.pop("hid_error", None)
+    if error:
+        st.error(error)
+
+    st.markdown("**Ketik teks**")
+    with st.form("hid-type", clear_on_submit=True):
+        text = st.text_area("Teks", height=90, label_visibility="collapsed",
+                            placeholder="Teks dikirim sebagai ketikan (tata letak US)")
+        enter = st.checkbox("Tekan Enter setelahnya")
+        if st.form_submit_button("Kirim ketikan", type="primary") and text:
+            hid_result(control({"cmd": "hid", "action": "type", "text": text}, timeout=120))
+            if enter:
+                hid_result(control({"cmd": "hid", "action": "key", "combo": "enter"}))
+
+    st.markdown("**Tombol**")
+    rows = [["esc", "tab", "enter", "backspace", "delete"],
+            ["up", "down", "left", "right", "space"],
+            ["ctrl+alt+del", "alt+tab", "alt+f4", "win", "ctrl+c"],
+            ["f2", "f8", "f10", "f11", "f12"]]
+    for r, row in enumerate(rows):
+        cols = st.columns(len(row))
+        for c, combo in enumerate(row):
+            if cols[c].button(combo.upper().replace("+", " + "), key="hid-%d-%d" % (r, c), use_container_width=True):
+                hid_result(control({"cmd": "hid", "action": "key", "combo": combo}))
+    with st.form("hid-combo", clear_on_submit=True):
+        c1, c2 = st.columns([3, 1])
+        combo = c1.text_input("Kombinasi lain", placeholder="mis. ctrl+shift+esc, win+r, f5",
+                              label_visibility="collapsed")
+        if c2.form_submit_button("Kirim", use_container_width=True) and combo:
+            hid_result(control({"cmd": "hid", "action": "key", "combo": combo}))
+
+    st.markdown("**Mouse**")
+    step = st.select_slider("Langkah", options=[5, 20, 60, 150, 400], value=60)
+    moves = {(0, 1): ("↑", 0, -step), (1, 0): ("←", -step, 0), (1, 2): ("→", step, 0), (2, 1): ("↓", 0, step)}
+    for row in range(3):
+        cols = st.columns(3)
+        for col in range(3):
+            if (row, col) in moves:
+                label, dx, dy = moves[(row, col)]
+                if cols[col].button(label, key="hid-m-%d%d" % (row, col), use_container_width=True):
+                    hid_result(control({"cmd": "hid", "action": "mouse", "dx": dx, "dy": dy}))
+            elif (row, col) == (1, 1):
+                if cols[col].button("Klik", key="hid-click", use_container_width=True):
+                    hid_result(control({"cmd": "hid", "action": "click", "button": "left"}))
+    c = st.columns(4)
+    if c[0].button("Klik kanan", use_container_width=True):
+        hid_result(control({"cmd": "hid", "action": "click", "button": "right"}))
+    if c[1].button("Klik ganda", use_container_width=True):
+        hid_result(control({"cmd": "hid", "action": "click", "button": "left", "double": True}))
+    if c[2].button("Scroll ↑", use_container_width=True):
+        hid_result(control({"cmd": "hid", "action": "mouse", "wheel": 3}))
+    if c[3].button("Scroll ↓", use_container_width=True):
+        hid_result(control({"cmd": "hid", "action": "mouse", "wheel": -3}))
+    st.divider()
+    if st.button("Matikan keyboard & mouse USB", disabled=busy):
+        action({"cmd": "hid_toggle", "enable": False}, "Keyboard & mouse USB dimatikan.")
 
 
 def render_log_tab():
