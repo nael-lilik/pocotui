@@ -207,6 +207,12 @@ Menu > **Multi-guna** (juga di dashboard web > Pengaturan > Multi-guna):
 Paket `tc` (iproute2-tc), `podman`, dan `tailscale` dipasang otomatis oleh `install.sh` dan oleh update; bila masih
 kurang, TUI menawarkan pemasangan saat fitur dibuka. Bot Telegram: `/usage`, `/apps`, `/remote`.
 
+### Terminal web di kiosk
+
+Mode kiosk punya tab **💻 Terminal**: terminal penuh (ttyd) di layar HP, dengan keyboard virtual (VOL+). Terminal hanya
+mendengarkan di 127.0.0.1 (tidak terjangkau dari jaringan) dan dibuka lewat `login`, jadi tetap perlu user & sandi HP;
+untuk root pakai `sudo`/`doas` setelah login. `ttyd` dipasang bersama paket kiosk dan saat update.
+
 ### Update otomatis berkala
 
 Instalasi baru dari clone Git memasang auto-update secara default (timer/cron tiap jam; matikan dengan

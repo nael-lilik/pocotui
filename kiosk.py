@@ -411,6 +411,33 @@ def start_page(url):
     return "file://" + path
 
 
+TERMINAL_PORT = 7681
+
+
+def start_terminal():
+    """Terminal web (ttyd) untuk tab Terminal di kiosk. Hanya di loopback (browser kiosk ada di
+    HP ini) dan lewat `login`: tetap perlu user + sandi, tidak ada shell root tanpa autentikasi."""
+    ttyd = shutil.which("ttyd")
+    if not ttyd:
+        log("ttyd tidak ada: tab Terminal tidak tersedia (apk add ttyd)")
+        return None
+    login = shutil.which("login") or "/bin/login"
+    cmd = [ttyd, "-i", "lo", "-p", str(TERMINAL_PORT), "-t", "fontSize=17", "-t", "disableLeaveAlert=true"]
+    try:
+        help_text = subprocess.run([ttyd, "--help"], capture_output=True, text=True, timeout=5)
+        if "--writable" in help_text.stdout + help_text.stderr:
+            cmd.append("-W")                 # ttyd >= 1.7: default hanya-baca
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    try:
+        return subprocess.Popen(cmd + [login], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=open(os.path.join(pocotui.RUN, "kiosk.log"), "ab"),
+                                start_new_session=True)
+    except OSError as error:
+        log("ttyd gagal: %s" % error)
+        return None
+
+
 def stop(proc):
     if proc.poll() is not None:
         return
@@ -469,6 +496,7 @@ def run_kiosk(fds):
     url += "?view=kiosk"
     if token:
         url += "&auth=" + token
+    terminal = start_terminal()
     proc = launch(url)
     state = {}
     try:
@@ -478,6 +506,8 @@ def run_kiosk(fds):
                 break
     finally:
         stop(proc)
+        if terminal:
+            stop(terminal)
         revoke_token(token)
     if proc.returncode not in (0, None, -signal.SIGTERM):
         log("browser berhenti (kode %s); lihat %s/kiosk.log" % (proc.returncode, pocotui.RUN))

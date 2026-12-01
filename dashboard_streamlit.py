@@ -1336,7 +1336,26 @@ def render_kiosk_live():
             for c in clients[:8]), unsafe_allow_html=True)
 
 
-KIOSK_PAGES = ["🏠 Beranda", "📶 WiFi", "👥 Klien", "🔆 Layar & daya", "🔌 USB"]
+KIOSK_PAGES = ["🏠 Beranda", "📶 WiFi", "👥 Klien", "🔆 Layar & daya", "🔌 USB", "💻 Terminal"]
+TERMINAL_PORT = 7681
+
+
+def render_kiosk_terminal():
+    """Terminal web (ttyd) yang dijalankan kiosk.py, hanya di 127.0.0.1 HP ini."""
+    import socket as _socket
+    host = (st.context.headers.get("Host") or "").split(":")[0]
+    if host not in ("127.0.0.1", "localhost"):
+        st.info("Terminal hanya tersedia di layar HP (mode kiosk). Dari perangkat lain gunakan SSH.")
+        return
+    try:
+        with _socket.create_connection(("127.0.0.1", TERMINAL_PORT), timeout=1):
+            pass
+    except OSError:
+        st.warning("Terminal belum berjalan. Pasang ttyd (apk add ttyd) lalu masuk ulang ke mode kiosk.")
+        return
+    st.caption("Login dengan user & sandi HP. Keyboard: VOL+ · root: pakai sudo/doas setelah login.")
+    import streamlit.components.v1 as components
+    components.iframe("http://127.0.0.1:%d/" % TERMINAL_PORT, height=640)
 
 
 def kiosk_flash():
@@ -1506,6 +1525,8 @@ def render_kiosk():
     if page == KIOSK_PAGES[0]:
         render_kiosk_live()
         render_kiosk_join()
+    elif page == "💻 Terminal":
+        render_kiosk_terminal()
     else:
         status = control({"cmd": "status"})
         if not status.get("ok"):

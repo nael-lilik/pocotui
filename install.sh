@@ -142,6 +142,7 @@ if [ "$UPDATE" = 1 ]; then
       ensure_dep "seatd|seatd-launch" seatd seatd
       ensure_dep sway sway sway
       ensure_dep "wvkbd-mobintl|wvkbd" wvkbd-mobintl wvkbd
+      ensure_dep ttyd ttyd ttyd
     fi
     install_multiguna
   fi
@@ -173,11 +174,11 @@ fi
 if [ "$KIOSK" = 1 ]; then
   echo "[*] Memasang paket mode kiosk (sway, wvkbd, chromium, seatd; bisa ratusan MB)"
   if command -v apk >/dev/null 2>&1; then
-    for p in sway wvkbd-mobintl chromium font-noto seatd; do
+    for p in sway wvkbd-mobintl chromium font-noto seatd ttyd; do
       apk add --no-cache "$p" >/dev/null 2>&1 && echo "    + $p" || echo "    ! lewati $p (tidak ada/gagal)"
     done
   elif command -v apt-get >/dev/null 2>&1; then
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sway wvkbd chromium fonts-noto-core seatd >/dev/null \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sway wvkbd chromium fonts-noto-core seatd ttyd >/dev/null \
       && echo "    + cage chromium" || echo "    ! gagal memasang paket kiosk"
   fi
 fi
