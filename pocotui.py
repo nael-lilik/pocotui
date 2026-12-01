@@ -726,7 +726,16 @@ DEFAULTS = dict(
     sms_owner="",                       # nomor pemilik (koma); kosong = SMS_OWNER di .env / semua nomor + PIN
     alert_unknown=True,                 # notifikasi Telegram + tombol blokir untuk perangkat asing
     known_macs=[],                      # perangkat yang sudah diizinkan
+    camera_backend="auto",              # auto | libcamera | v4l2
+    camera_rotate=0,                    # 0/90/180/270 (90/270 = portrait)
+    camera_hflip=False,                 # cermin
+    camera_resolution="640x480",
+    camera_brightness=0,                # -100..100
+    camera_contrast=100,                # persen
+    camera_saturation=100,              # persen
 )
+CAMERA_RESOLUTIONS = ["320x240", "640x480", "800x600", "1280x720", "1920x1080"]
+CAMERA_LEVELS = list(range(0, 201, 10))
 QUOTA_CHOICES = [0, 5, 10, 20, 30, 50, 100, 200]
 
 
@@ -3941,6 +3950,13 @@ def camera_start(a):
         env = os.environ.copy()
         env["CAMERA_PID_FILE"] = pid_path
         env["CAMERA_USER"], env["CAMERA_PASSWORD"] = camera_credentials(a)
+        c = a.cfg
+        if c["camera_backend"] != "auto":
+            env["CAMERA_BACKEND"] = c["camera_backend"]
+        width, height = c["camera_resolution"].split("x")
+        env.update(CAMERA_ROTATE=str(c["camera_rotate"]), CAMERA_HFLIP="1" if c["camera_hflip"] else "0",
+                   CAMERA_WIDTH=width, CAMERA_HEIGHT=height, CAMERA_BRIGHTNESS=str(c["camera_brightness"]),
+                   CAMERA_CONTRAST=str(c["camera_contrast"]), CAMERA_SATURATION=str(c["camera_saturation"]))
         with open(os.path.join(RUN, "camera.log"), "a", encoding="utf-8") as log_file:
             process = subprocess.Popen(
                 [sys.executable, script], stdin=subprocess.DEVNULL,
@@ -4015,6 +4031,19 @@ def camera_menu(app):
             items.append(Item("Hentikan camera stream", stop, value=""))
         else:
             items.append(Item("Jalankan camera stream", start, value=""))
+        def set_camera(key, label, options):
+            a.push(chooser(a, label, options, a.cfg[key],
+                           lambda v: (set_cfg(a, key, v, note=False), camera_restart_later(a))))
+        items.append(Item("Rotasi", lambda a: set_camera("camera_rotate", "Rotasi gambar", [
+            ("0° (landscape)", 0), ("90° (portrait)", 90), ("180°", 180), ("270° (portrait)", 270)]),
+            value=lambda a: "%d°" % a.cfg["camera_rotate"]))
+        items.append(Item("Resolusi", lambda a: set_camera("camera_resolution", "Resolusi",
+                                                           [(r, r) for r in CAMERA_RESOLUTIONS]),
+                          value=lambda a: a.cfg["camera_resolution"]))
+        items.append(Item("Backend", lambda a: set_camera("camera_backend", "Backend kamera", [
+            ("Otomatis (libcamera lalu V4L2)", "auto"), ("libcamera (kamera HP)", "libcamera"),
+            ("V4L2 / ffmpeg (webcam UVC)", "v4l2")]), value=lambda a: a.cfg["camera_backend"],
+            desc="Gambar magenta bergaris = data RAW tanpa ISP: pakai libcamera"))
         items.append(Item("Alamat viewer", lambda a: None,
                           value=lambda a: "%s://%s:%s" % (scheme, display_host, port)))
         items.append(Item("Username viewer", lambda a: set_credential(
@@ -5002,6 +5031,18 @@ def control_camera(app, request):
         return {"ok": True, "lines": tail_lines(os.path.join(RUN, "camera.log"), 25)}
     user, password = camera_credentials(app)
     device = os.environ.get("CAMERA_DEVICE", "/dev/video0")
+    if action == "install_libcamera":
+        if app.busy:
+            return {"ok": False, "error": "sedang sibuk: %s" % app.busy}
+        app.post(lambda: app.job("Memasang libcamera", lambda: install_deps("camera"),
+                                 then=lambda _: (camera_restart_later(app), app.toast("libcamera terpasang", "good"))))
+        return {"ok": True}
+    if action == "settings":
+        return {"ok": True, "settings": {k: app.cfg[k] for k in (
+            "camera_backend", "camera_rotate", "camera_hflip", "camera_resolution", "camera_brightness",
+            "camera_contrast", "camera_saturation")}, "resolutions": CAMERA_RESOLUTIONS,
+            "libcamera": app.demo or (bool(which("gst-inspect-1.0")) and sh(
+                ["gst-inspect-1.0", "libcamerasrc"], timeout=10)[0] == 0)}
     return {"ok": True, "running": bool(camera_pid()), "port": int(os.environ.get("CAMERA_PORT", "8090")),
             "tls": bool(os.environ.get("CAMERA_TLS_CERT")), "user": user, "password": password,
             "device": device, "device_exists": os.path.exists(device), "busy": app.busy}
@@ -5655,6 +5696,13 @@ CONTROL_SETTINGS = {
     "notify_telegram": (_boolean, False, None),
     "auto_update": (_boolean, False, None),
     "charge_limit": (_choice(devicecare.LIMIT_CHOICES), False, None),
+    "camera_backend": (_choice(["auto", "libcamera", "v4l2"]), False, lambda app, v: camera_restart_later(app)),
+    "camera_rotate": (_choice([0, 90, 180, 270]), False, lambda app, v: camera_restart_later(app)),
+    "camera_hflip": (_boolean, False, lambda app, v: camera_restart_later(app)),
+    "camera_resolution": (_choice(CAMERA_RESOLUTIONS), False, lambda app, v: camera_restart_later(app)),
+    "camera_brightness": (_choice(list(range(-100, 101, 10))), False, lambda app, v: camera_restart_later(app)),
+    "camera_contrast": (_choice(CAMERA_LEVELS), False, lambda app, v: camera_restart_later(app)),
+    "camera_saturation": (_choice(CAMERA_LEVELS), False, lambda app, v: camera_restart_later(app)),
     "sms_commands": (_boolean, False, None),
     "sms_pin": (_text(lambda t: None if not t or re.fullmatch(r"[0-9]{4,8}", t) else "PIN 4-8 angka"), False, None),
     "sms_owner": (_text(lambda t: None if not t or re.fullmatch(r"[0-9+ ,]{6,80}", t) else "nomor tidak valid"),

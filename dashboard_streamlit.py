@@ -1927,6 +1927,49 @@ def render_kiosk_map():
     st.caption("Peta dari OpenStreetMap; tile yang pernah dilihat otomatis tersimpan untuk dipakai offline.")
 
 
+def render_camera_adjust(prefix):
+    """Rotasi, cermin, resolusi, backend, kecerahan/kontras/saturasi (kamera dimulai ulang otomatis)."""
+    info = control({"cmd": "camera", "action": "settings"})
+    if not info.get("ok"):
+        return
+    cur = info["settings"]
+    if not info.get("libcamera") and cur["camera_backend"] != "v4l2":
+        st.warning("Plugin libcamera belum terpasang: kamera HP memakai V4L2 mentah sehingga gambar magenta "
+                   "bergaris. Pasang libcamera agar warna diproses (Soft ISP).")
+        if st.button("Pasang libcamera sekarang", key=prefix + "-libcam", type="primary"):
+            action({"cmd": "camera", "action": "install_libcamera"}, "Memasang libcamera (butuh internet)…")
+    c1, c2 = st.columns(2)
+    if c1.button("⟳  Putar 90°", key=prefix + "-rot", use_container_width=True):
+        action({"cmd": "set", "values": {"camera_rotate": (cur["camera_rotate"] + 90) % 360}},
+               "Rotasi %d°." % ((cur["camera_rotate"] + 90) % 360))
+    if c2.button("⇋  Cermin", key=prefix + "-flip", use_container_width=True):
+        action({"cmd": "set", "values": {"camera_hflip": not cur["camera_hflip"]}}, "Cermin diubah.")
+    with st.expander("🎛️ Atur gambar (warna, resolusi, backend)"):
+        with st.form(prefix + "-adjust"):
+            rotate = st.radio("Rotasi", [0, 90, 180, 270], horizontal=True, index=[0, 90, 180, 270].index(cur["camera_rotate"]),
+                              format_func=lambda r: "%d°%s" % (r, " portrait" if r in (90, 270) else ""))
+            resolution = st.selectbox("Resolusi", info["resolutions"], index=info["resolutions"].index(cur["camera_resolution"])
+                                      if cur["camera_resolution"] in info["resolutions"] else 1)
+            backend = st.radio("Backend", ["auto", "libcamera", "v4l2"], horizontal=True,
+                               index=["auto", "libcamera", "v4l2"].index(cur["camera_backend"]),
+                               format_func={"auto": "Otomatis", "libcamera": "libcamera (kamera HP)",
+                                            "v4l2": "V4L2 (webcam USB)"}.get,
+                               help="Gambar magenta bergaris = data RAW sensor tanpa ISP: pilih libcamera.")
+            brightness = st.slider("Kecerahan", -100, 100, cur["camera_brightness"], step=10)
+            contrast = st.slider("Kontras (%)", 0, 200, cur["camera_contrast"], step=10)
+            saturation = st.slider("Saturasi (%)", 0, 200, cur["camera_saturation"], step=10,
+                                   help="Warna terlalu ungu/merah muda: turunkan saturasi")
+            c1, c2 = st.columns(2)
+            save = c1.form_submit_button("Terapkan", type="primary", use_container_width=True)
+            reset = c2.form_submit_button("Reset warna", use_container_width=True)
+            if save or reset:
+                values = {"camera_rotate": rotate, "camera_resolution": resolution, "camera_backend": backend,
+                          "camera_brightness": 0 if reset else brightness,
+                          "camera_contrast": 100 if reset else contrast,
+                          "camera_saturation": 100 if reset else saturation}
+                submit(cur, values, "Pengaturan kamera diterapkan; kamera dimulai ulang.")
+
+
 def render_kiosk_camera():
     info = control({"cmd": "camera"})
     if not info.get("ok"):
@@ -1950,6 +1993,7 @@ def render_kiosk_camera():
                 st.rerun()
         return
     render_camera_live(info)
+    render_camera_adjust("cam")
     if st.button("⏹  Matikan kamera", key="k-cam-off", use_container_width=True):
         control({"cmd": "camera", "action": "stop"})
         time.sleep(1)
