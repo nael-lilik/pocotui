@@ -161,6 +161,11 @@ membangunkan layar. Lewat SSH/keyboard: panah atau `j/k`, Enter, Esc/`q`.
 - **Peta**: posisi dan jejak GPS sesi berjalan (lokal, tanpa tile/internet).
 - **Log**: log aplikasi; layar Log penuh di menu juga membaca hostapd, dnsmasq, dmesg.
 
+**Header dan navigasi**: baris atas menampilkan chip status (hotspot, jam, baterai, jumlah klien, upstream);
+chip yang tidak muat dibuang otomatis di layar sempit. Di layar portrait bar tab ringkas (`< Klien  Trafik > 3/6`)
+dan petunjuk tombol di bawah memendek otomatis. Menu dikelompokkan per bagian dan item yang dipilih punya
+satu baris penjelasan di bawah layar.
+
 **Menu utama**:
 
 | Menu | Isi |
@@ -227,7 +232,10 @@ pernah ditampilkan, hanya bisa diganti. Setiap perubahan dari web tercatat di Lo
 ### Mode kiosk (dashboard layar penuh)
 
 Menu **Sistem > Mode kiosk** menutup TUI dan menampilkan dashboard web layar penuh di layar HP. Hotspot tetap
-berjalan. Tombol fisik diambil alih sejak awal sehingga POWER tidak memicu suspend/poweroff; layar sentuh
+berjalan. Kiosk membuka tampilan khusus layar sentuh (`?view=kiosk`): kartu status hotspot dengan tombol
+besar Nyalakan/Matikan, kartu klien/baterai/upstream/sinyal LTE, daftar perangkat terhubung, dan **QR gabung
+WiFi** (dibuat dengan `qrencode`; kata sandi tersembunyi sampai disentuh). Tombol **Dashboard lengkap**
+beralih ke dashboard biasa. Tombol fisik diambil alih sejak awal sehingga POWER tidak memicu suspend/poweroff; layar sentuh
 tidak pernah diambil alih.
 
 | Di mode kiosk | Fungsi |
