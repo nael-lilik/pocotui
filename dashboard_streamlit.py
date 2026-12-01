@@ -567,6 +567,9 @@ def render_settings():
                           "hidden": hidden, "virtual_ap": virtual_ap, "captive_portal": captive}
                 if band != cfg["band"] and channel not in opt["channels"][band]:
                     values.pop("channel")
+                if open_wifi and psk:
+                    flash("error", "Hapus centang \"WiFi terbuka\" untuk memakai kata sandi baru.")
+                    st.rerun()
                 if open_wifi and cfg["psk_set"]:
                     values["psk"] = ""
                 elif psk:
@@ -752,6 +755,8 @@ def render_update_tab(busy):
     if last:
         if last.get("ok") is None:
             st.info("Update sedang berjalan… tekan Muat ulang status untuk memperbarui.")
+        elif last.get("ok") is False:
+            st.error("Update terakhir dari web gagal: %s" % last.get("error", ""))
         else:
             if last.get("installed"):
                 st.success("Update terakhir dari web selesai.")

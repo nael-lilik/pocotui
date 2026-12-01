@@ -143,8 +143,36 @@ def _clients():
     return f"👥 Klien   : {len(rows)} terhubung" + ("".join("\n   " + r.split()[0] for r in rows) if rows else "")
 
 
+def sms_inbox(limit=5):
+    """SMS masuk terbaru. `-m any`: indeks modem berubah setelah modem reset."""
+    listing = run(["mmcli", "-m", "any", "--messaging-list-sms"], timeout=15)
+    paths = re.findall(r"/org/freedesktop/ModemManager1/SMS/\d+", listing)
+    messages = []
+    for path in paths:
+        out = run(["mmcli", "-s", path, "-K"], timeout=10)
+        fields, last = {}, None
+        for line in out.splitlines():
+            match = re.match(r"^\s*([a-z][\w.\-]*)\s*:\s?(.*)$", line)
+            if match and "." in match.group(1):
+                last = match.group(1)
+                fields[last] = match.group(2).strip()
+            elif last:
+                fields[last] += "\n" + line.strip()
+        if fields.get("sms.properties.pdu-type") == "submit":
+            continue
+        messages.append((fields.get("sms.properties.timestamp", ""), fields.get("sms.content.number", "?"),
+                         fields.get("sms.content.text", "")))
+    if not messages:
+        if "error" in listing.lower():
+            return "⚠️ SMS tidak bisa dibaca: %s" % listing.strip()[-300:]
+        return "📭 Tidak ada SMS"
+    messages.sort(reverse=True)
+    return "\n\n".join("✉️ %s · %s\n%s" % (n, ts[:16].replace("T", " "), text)
+                       for ts, n, text in messages[:limit])
+
+
 def _lte():
-    out = run("mmcli -m 0 2>/dev/null")
+    out = run("mmcli -m any 2>/dev/null")
     info = [s.split("|")[-1].strip() for s in out.splitlines()
             if any(k in s for k in ("state:", "access tech:", "signal quality:", "operator name:"))]
     return "📶 LTE\n   " + ("\n   ".join(info) if info else "(modem tidak terdeteksi)")
@@ -316,12 +344,9 @@ def handle(text):
     if t in ("/containers", "containers"):
         return docker_cmd("ps -a")[:4000]
     if t in ("/sms", "sms"):
-        out = run("mmcli -m 0 --sms-list 2>/dev/null; mmcli -m 0 --messaging-list-sms 2>/dev/null")
-        return out.strip()[:4000] or "(no sms)"
+        return sms_inbox()[:4000]
     if t in ("/lte", "lte"):
-        out = run("mmcli -m 0 2>/dev/null")
-        info = [s.strip() for s in out.splitlines() if any(k in s for k in ("state:", "access tech:", "signal quality:", "operator name:", "lock:"))]
-        return "\n".join(info) or "(no modem)"
+        return _lte()
     if t in ("/wifiscan", "wifiscan", "/wifi scan", "wifi scan"):
         return run("nmcli dev wifi list 2>&1 || true").strip()[:4000] or "(no output)"
     if t in ("/btscan", "btscan", "/bt scan", "bt scan"):

@@ -99,6 +99,8 @@ ensure_dep() {
   if command -v apk >/dev/null 2>&1; then
     apk add --no-cache $2 >/dev/null 2>&1 && echo "    + $2" || echo "    ! gagal memasang $2"
   elif command -v apt-get >/dev/null 2>&1; then
+    # Daftar paket bisa basi/kosong: perbarui sekali per jalannya installer.
+    if [ -z "$APT_UPDATED" ]; then apt-get update -qq >/dev/null 2>&1 || true; APT_UPDATED=1; fi
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $3 >/dev/null 2>&1 \
       && echo "    + $3" || echo "    ! gagal memasang $3"
   fi

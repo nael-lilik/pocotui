@@ -425,19 +425,27 @@ def enable_modem_gps(app):
         return True, ""
 
 
+def invalidate_cache(app, cache_name):
+    """Kosongkan cache; hasil fetch yang sedang berjalan (data lama) tidak akan disimpan."""
+    setattr(app, cache_name + "_gen", getattr(app, cache_name + "_gen", 0) + 1)
+    setattr(app, cache_name, None)
+
+
 def request_cached_data(app, cache_name, fetch, max_age=5):
     cache = getattr(app, cache_name, None)
     if cache is None or time.monotonic() - cache[0] >= max_age:
         fetching_name = cache_name + "_fetching"
         if not getattr(app, fetching_name, False):
             setattr(app, fetching_name, True)
+            generation = getattr(app, cache_name + "_gen", 0)
 
             def update():
                 try:
                     result = fetch()
                 except Exception as error:
                     result = (1, str(error))
-                setattr(app, cache_name, (time.monotonic(),) + result)
+                if getattr(app, cache_name + "_gen", 0) == generation:
+                    setattr(app, cache_name, (time.monotonic(),) + result)
                 setattr(app, fetching_name, False)
 
             threading.Thread(target=update, daemon=True, name=cache_name.lstrip("_")).start()
@@ -3437,26 +3445,41 @@ def sms_seen_path(app):
     return os.path.join(os.path.dirname(app.cfg.path), "sms_seen.json")
 
 
-def sms_seen(app):
-    if not hasattr(app, "_sms_seen"):
+SMS_SEEN_LOCK = threading.Lock()       # TUI (thread utama) dan dashboard (thread koneksi)
+
+
+def _sms_seen_times(app):
+    """{kunci: waktu ditandai}. Format lama (list) dibaca dengan waktu 0."""
+    if not hasattr(app, "_sms_seen_times"):
         try:
             with open(sms_seen_path(app)) as f:
-                app._sms_seen = set(json.load(f))
-        except (OSError, ValueError, TypeError):
-            app._sms_seen = set()
-    return app._sms_seen
+                data = json.load(f)
+            app._sms_seen_times = ({k: float(v) for k, v in data.items()} if isinstance(data, dict)
+                                   else {k: 0.0 for k in data})
+        except (OSError, ValueError, TypeError, AttributeError):
+            app._sms_seen_times = {}
+    return app._sms_seen_times
+
+
+def sms_seen(app):
+    with SMS_SEEN_LOCK:
+        return set(_sms_seen_times(app))       # salinan: aman diiterasi thread lain
 
 
 def sms_mark_seen(app, message):
-    seen = sms_seen(app)
-    if sms_key(message) in seen:
-        return
-    seen.add(sms_key(message))
-    try:
-        os.makedirs(os.path.dirname(sms_seen_path(app)), exist_ok=True)
-        write_private(sms_seen_path(app), json.dumps(sorted(seen)[-500:]))
-    except OSError:
-        pass
+    with SMS_SEEN_LOCK:
+        times = _sms_seen_times(app)
+        if sms_key(message) in times:
+            return
+        times[sms_key(message)] = time.time()
+        # Simpan 500 yang terbaru ditandai (bukan urut nomor pengirim).
+        newest = dict(sorted(times.items(), key=lambda kv: kv[1])[-500:])
+        app._sms_seen_times = newest
+        try:
+            os.makedirs(os.path.dirname(sms_seen_path(app)), exist_ok=True)
+            write_private(sms_seen_path(app), json.dumps(newest))
+        except OSError:
+            pass
 
 
 def sms_unread_count(app):
@@ -3490,7 +3513,7 @@ def sms_view(app, message):
                 raise RuntimeError(out[-120:] or "gagal menghapus SMS")
 
         def done(_):
-            a._sms_cache = None          # muat ulang daftar
+            invalidate_cache(a, "_sms_cache")      # muat ulang daftar
             a.toast("SMS dihapus", "good")
 
         a.pop()                          # tutup tampilan pesan
@@ -3503,7 +3526,7 @@ def sms_view(app, message):
 def sms_menu(app):
     def build(a):
         cache = request_cached_data(a, "_sms_cache", lambda: fetch_sms_inbox(a), max_age=15)
-        items = [Item("Muat ulang", lambda a: setattr(a, "_sms_cache", None), value="")]
+        items = [Item("Muat ulang", lambda a: invalidate_cache(a, "_sms_cache"), value="")]
         if cache is None:
             return items + [Item("Membaca SMS dari modem...", lambda a: None, enabled=False)]
         if cache[1] != 0:
@@ -3912,6 +3935,10 @@ def update_menu(app):
         a.job(label, fn, then=done)
 
     def restart(a):
+        blocker = restart_blocker(a)
+        if blocker:
+            a.toast("Belum bisa mulai ulang: %s" % blocker, "warn", 5)
+            return
         a.restart_requested = True       # main() menjalankan ulang TUI setelah curses ditutup
         a.running = False
 
@@ -4005,8 +4032,10 @@ def install_deps(name):
     if rc:
         raise RuntimeError("gagal memasang paket: %s" % (out.splitlines()[-1][-100:] if out else rc))
     if dep.get("pip"):
-        rc, out = sh([sys.executable, "-m", "pip", "install", "--break-system-packages"] + dep["pip"],
-                     timeout=1800)
+        pip = [sys.executable, "-m", "pip", "install", "--prefer-binary"]
+        rc, out = sh(pip + ["--break-system-packages"] + dep["pip"], timeout=1800)
+        if rc and "no such option" in out:          # pip < 23.0.1 belum mengenal opsi ini
+            rc, out = sh(pip + dep["pip"], timeout=1800)
         if rc:
             raise RuntimeError("gagal memasang %s lewat pip: %s"
                                % (" ".join(dep["pip"]), out.splitlines()[-1][-100:] if out else rc))
@@ -4023,6 +4052,9 @@ def require_deps(app, name, then):
     dep = DEPENDENCIES[name]
     packages = dep.get("apk" if package_manager() != "apt" else "apt", []) + dep.get("pip", [])
     size = (", %s" % dep["size"]) if dep.get("size") else ""
+    if dep.get("pip") and package_manager() == "apk":
+        # musl: sebagian dependensi Streamlit (pyarrow) tidak punya wheel siap pakai.
+        size += "; di postmarketOS bisa sangat lama/gagal"
 
     def go():
         app.job("Memasang paket %s" % dep["label"], lambda: install_deps(name),
@@ -4166,10 +4198,7 @@ def network_menu(app):
         a.push(chooser(a, "DNS untuk klien", opts, cur, lambda v: set_cfg(a, "dns", list(v))))
 
     def pick_up(a):
-        ap = a.hs.ap or a.hs.ap_iface()
-        excluded = ("docker", "veth", "br-", "virbr", "tun", "tap")
-        opts = [("auto (ikuti rute kernel/LTE)", "auto")] + [
-            (n, n) for n in list_ifaces() if n != ap and not n.startswith(excluded)]
+        opts = [("auto (ikuti rute kernel/LTE)", "auto")] + [(n, n) for n in upstream_candidates(a)]
         a.push(chooser(a, "Interface upstream", opts, a.cfg["upstream"], lambda v: set_cfg(a, "upstream", v)))
 
     def pick_sub(a):
@@ -4357,7 +4386,10 @@ def control_socket_path():
 
 def _choice(options):
     def check(value):
-        return (value, None) if value in options else (None, "pilihan tidak valid")
+        # Tipe harus sama persis: True == 1 dan 6.0 == 6 di Python, tapi tidak boleh lolos.
+        if any(type(value) is type(option) and value == option for option in options or ()):
+            return value, None
+        return None, "pilihan tidak valid"
     return check
 
 
@@ -4375,10 +4407,24 @@ def _text(validator, transform=None):
     return check
 
 
-def _upstream(value):
-    if value == "auto" or (isinstance(value, str) and value in list_ifaces()):
-        return value, None
-    return None, "interface tidak ditemukan"
+UPSTREAM_EXCLUDED = ("docker", "veth", "br-", "virbr", "tun", "tap")
+
+
+def upstream_candidates(app):
+    """Interface yang boleh jadi upstream: sama untuk menu TUI, dashboard web, dan validasinya."""
+    ap = app.hs.ap or app.hs.ap_iface()
+    blocked = {ap, app.cfg["ap_name"]}
+    if not app.cfg["virtual_ap"]:
+        blocked.add(app.hs.phy_iface())          # AP langsung di wlan: radio itu sendiri bukan upstream
+    return [n for n in list_ifaces() if n not in blocked and not n.startswith(UPSTREAM_EXCLUDED)]
+
+
+def _upstream_validator(app):
+    def check(value):
+        if value == "auto" or (isinstance(value, str) and value in upstream_candidates(app)):
+            return value, None
+        return None, "interface tidak boleh dipakai sebagai upstream"
+    return check
 
 
 def _dns(value):
@@ -4402,7 +4448,7 @@ CONTROL_SETTINGS = {
     "dns": (_dns, True, None),
     "subnet": (_choice(SUBNETS), True, None),
     "nat": (_boolean, True, None),
-    "upstream": (_upstream, True, None),
+    "upstream": (None, True, None),            # validator butuh app: lihat control_set
     "autostart": (_boolean, False, None),
     "idle_hotspot_timeout": (_choice([0, 1800]), False, None),
     "low_battery_shutdown": (_boolean, False, None),
@@ -4438,7 +4484,7 @@ def control_status(app):
         "options": {
             "channels": CHANNELS, "max_clients": [1, 2, 4, 8, 16, 32], "subnets": SUBNETS,
             "dns": [{"name": n, "servers": v} for n, v in DNS_PRESETS],
-            "upstream": ["auto"] + [n for n in list_ifaces() if n != app.hs.ap],
+            "upstream": ["auto"] + upstream_candidates(app),
             "themes": list(THEMES), "brightness": [5, 10, 20, 40, 60, 80, 100],
             "screen_timeout": [0, 15, 30, 60, 120, 300], "idle_hotspot_timeout": [0, 1800],
             "top_margin": TOP_MARGINS,
@@ -4455,7 +4501,8 @@ def control_set(app, values):
         if key not in CONTROL_SETTINGS:
             errors[key] = "tidak dikenal"
             continue
-        value, error = CONTROL_SETTINGS[key][0](value)
+        validator = CONTROL_SETTINGS[key][0] or _upstream_validator(app)
+        value, error = validator(value)
         if error:
             errors[key] = error
         else:
@@ -4545,11 +4592,13 @@ def control_sms(app, request):
     action = request.get("action", "list")
     if action == "list":
         rc, messages = fetch_sms_inbox(app)
+        invalidate_cache(app, "_sms_cache")
         app._sms_cache = (time.monotonic(), rc, messages)
         seen = sms_seen(app)
         return {"ok": True, "messages": [dict(m, unread=sms_key(m) not in seen) for m in messages]}
     path = request.get("path", "")
-    messages = (getattr(app, "_sms_cache", None) or (0, 0, []))[2] or []
+    cache = getattr(app, "_sms_cache", None)
+    messages = cache[2] if cache and cache[1] == 0 and isinstance(cache[2], list) else []
     message = next((m for m in messages if m.get("path") == path), None)
     if not message or not (app.demo or SMS_PATH_RE.match(path)):
         return {"ok": False, "error": "SMS tidak ditemukan; muat ulang daftar"}
@@ -4563,7 +4612,7 @@ def control_sms(app, request):
             rc, out = sh(["mmcli", "-m", "any", "--messaging-delete-sms=%s" % path], timeout=8)
             if rc:
                 return {"ok": False, "error": out[-160:] or "gagal menghapus SMS"}
-        app._sms_cache = None
+        invalidate_cache(app, "_sms_cache")
         app.log("dashboard web menghapus SMS dari %s" % message["number"])
         return {"ok": True}
     return {"ok": False, "error": "aksi SMS tidak dikenal"}
@@ -4596,13 +4645,18 @@ def control_update_run(app):
         return {"ok": False, "error": "auto-update belum dipasang (sudo ./install.sh --auto-update)"}
 
     def fn():
-        if app.demo:
-            time.sleep(2)
-            return "(demo) update selesai"
-        rc, out = sh(updater, timeout=600)
-        if rc:
-            raise RuntimeError(out.splitlines()[-1][-160:] if out else "update gagal")
-        return out or "(tidak ada keluaran)"
+        try:
+            if app.demo:
+                time.sleep(2)
+                return "(demo) update selesai"
+            rc, out = sh(updater, timeout=600)
+            if rc:
+                raise RuntimeError(out.splitlines()[-1][-160:] if out else "update gagal")
+            return out or "(tidak ada keluaran)"
+        except Exception as error:
+            # App.job hanya memanggil then() bila sukses: catat kegagalan agar web tidak menunggu terus.
+            app._web_update_result = {"ok": False, "output": "", "error": str(error)}
+            raise
 
     def done(out):
         app._web_update_result = {"ok": True, "output": out, "installed": "update selesai" in out}
@@ -4613,7 +4667,19 @@ def control_update_run(app):
     return {"ok": True}
 
 
+def restart_blocker(app):
+    """Alasan TUI tidak boleh dimulai ulang sekarang (exec mematikan thread job di tengah jalan)."""
+    if app.busy:
+        return "sedang sibuk: %s" % app.busy
+    if app.hs.state in ("starting", "stopping"):
+        return "hotspot sedang %s" % ("menyala" if app.hs.state == "starting" else "dimatikan")
+    return None
+
+
 def control_restart_tui(app):
+    blocker = restart_blocker(app)
+    if blocker:
+        return {"ok": False, "error": blocker}
     app.log("dashboard web memulai ulang TUI")
     app.restart_requested = True
     app.running = False
@@ -4679,19 +4745,35 @@ class ControlServer(threading.Thread):
         self.app = app
         self.path = control_socket_path()
         self.sock = None
+        self.inode = None
+
+    def owned_by_other(self):
+        """True bila TUI lain masih melayani socket ini (jangan direbut)."""
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        probe.settimeout(1)
+        try:
+            probe.connect(self.path)
+            return True
+        except OSError:
+            return False                            # tidak ada / basi: aman diganti
+        finally:
+            probe.close()
 
     def run(self):
         try:
+            if self.owned_by_other():
+                self.app.log("kanal kontrol dashboard dipakai TUI lain; instance ini tidak melayani web")
+                return
             try:
                 os.unlink(self.path)
             except FileNotFoundError:
                 pass
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            old = os.umask(0o177)                   # socket 0600: hanya pemilik (root)
-            try:
-                sock.bind(self.path)
-            finally:
-                os.umask(old)
+            # Tanpa os.umask (berlaku untuk seluruh proses, termasuk thread lain): bind lalu chmod.
+            # Sebelum chmod, mode bawaan tidak memberi izin tulis ke akun lain, jadi tidak bisa connect.
+            sock.bind(self.path)
+            os.chmod(self.path, 0o600)
+            self.inode = os.stat(self.path).st_ino
             sock.listen(4)
             self.sock = sock
         except OSError as error:
@@ -4729,7 +4811,13 @@ class ControlServer(threading.Thread):
                 return
             done, box = threading.Event(), {}
 
+            lock = threading.Lock()
+
             def run_on_main():
+                with lock:
+                    if box.get("cancelled"):         # dashboard sudah diberi tahu gagal: jangan jalan lagi
+                        return
+                    box["started"] = True
                 try:
                     box["reply"] = control_dispatch(self.app, request)
                 except Exception as error:  # noqa
@@ -4738,7 +4826,14 @@ class ControlServer(threading.Thread):
 
             self.app.q.put(run_on_main)
             if not done.wait(10):
-                box["reply"] = {"ok": False, "error": "TUI tidak merespons"}
+                with lock:
+                    started = box.get("started")
+                    if not started:
+                        box["cancelled"] = True
+                if started:
+                    done.wait(30)                    # sudah berjalan: tunggu hasil sebenarnya
+                if not done.is_set():
+                    box["reply"] = {"ok": False, "error": "TUI tidak merespons; permintaan dibatalkan"}
             self.reply(conn, box["reply"])
 
     @staticmethod
@@ -4749,13 +4844,15 @@ class ControlServer(threading.Thread):
             pass
 
     def close(self):
-        if self.sock:
-            try:
-                self.sock.close()
-            except OSError:
-                pass
+        if not self.sock:
+            return                                  # tidak pernah melayani: jangan sentuh socket TUI lain
         try:
-            os.unlink(self.path)
+            self.sock.close()
+        except OSError:
+            pass
+        try:
+            if os.stat(self.path).st_ino == self.inode:     # hanya hapus socket milik sendiri
+                os.unlink(self.path)
         except OSError:
             pass
 
