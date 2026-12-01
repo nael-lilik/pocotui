@@ -377,14 +377,17 @@ class UsageMeter:
 
 
 # ============================================================ notifikasi Telegram
-def telegram_send(text, opener=None):
+def telegram_send(text, opener=None, markup=None):
     """Kirim pesan langsung lewat Bot API (token & chat dari .env). False bila belum diatur."""
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip().split(",")[0].strip()
     if not token or not chat:
         return False
     api = (os.environ.get("TELEGRAM_API_URL", "").strip() or "https://api.telegram.org").rstrip("/")
-    body = urllib.parse.urlencode({"chat_id": chat, "text": text[:4000]}).encode()
+    fields = {"chat_id": chat, "text": text[:4000]}
+    if markup:
+        fields["reply_markup"] = json.dumps(markup)
+    body = urllib.parse.urlencode(fields).encode()
     try:
         if opener:
             opener(api, body)
@@ -404,14 +407,15 @@ class Notifier:
         self.cooldown = cooldown
         self.sent = {}
 
-    def notify(self, kind, text, enabled=True):
+    def notify(self, kind, text, enabled=True, markup=None):
         if not enabled:
             return False
         now = time.monotonic()
         if now - self.sent.get(kind, -1e9) < self.cooldown:
             return False
         self.sent[kind] = now
-        threading.Thread(target=self.sender, args=("📟 POCO-TUI: " + text,), daemon=True).start()
+        args = ("📟 POCO-TUI: " + text,) if markup is None else ("📟 POCO-TUI: " + text, None, markup)
+        threading.Thread(target=self.sender, args=args, daemon=True).start()
         return True
 
 

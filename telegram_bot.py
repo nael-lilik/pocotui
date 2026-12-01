@@ -758,6 +758,47 @@ def send_menu(menu="main"):
     tg("sendMessage", {"chat_id": CHAT_ID, "text": MENUS[menu][0], "reply_markup": keyboard_markup(menu)})
 
 
+def tui_control(request, timeout=20):
+    """Minta TUI melakukan aksi lewat kanal kontrol (unix socket root)."""
+    import socket
+    path = os.path.join(os.environ.get("POCOTUI_RUN") or "/run/pocotui", "control.sock")
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(timeout)
+            sock.connect(path)
+            sock.sendall((json.dumps(request) + "\n").encode())
+            data = b""
+            while not data.endswith(b"\n"):
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+        return json.loads(data.decode())
+    except (OSError, ValueError) as error:
+        return {"ok": False, "error": "POCO-TUI tidak bisa dihubungi: %s" % error}
+
+
+def handle_device_callback(query, data):
+    """Tombol dari notifikasi perangkat asing: dev:allow:<mac> / dev:block:<mac>."""
+    parts = data.split(":", 2)
+    mac = parts[2].lower() if len(parts) == 3 else ""
+    if parts[1] not in ("allow", "block") or not re.fullmatch(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}", mac):
+        tg("answerCallbackQuery", {"callback_query_id": query.get("id"), "text": "Tombol tidak dikenal"})
+        return
+    if parts[1] == "allow":
+        result = tui_control({"cmd": "device", "action": "allow", "mac": mac})
+        done = "✅ Diizinkan"
+    else:
+        result = tui_control({"cmd": "client", "action": "block", "mac": mac})
+        done = "⛔ Diblokir & diputus"
+    text = done if result.get("ok") else "❌ %s" % result.get("error", "gagal")
+    tg("answerCallbackQuery", {"callback_query_id": query["id"], "text": text[:190]})
+    message = query.get("message") or {}
+    if result.get("ok") and message.get("message_id"):
+        tg("editMessageText", {"chat_id": message["chat"]["id"], "message_id": message["message_id"],
+                               "text": "%s\n→ %s" % (message.get("text", ""), done)})
+
+
 def handle_callback(query):
     """Tombol inline ditekan: otorisasi sama dengan pesan teks (chat + pengirim)."""
     message = query.get("message") or {}
@@ -765,6 +806,9 @@ def handle_callback(query):
         tg("answerCallbackQuery", {"callback_query_id": query.get("id"), "text": "Tidak diizinkan"})
         return
     data = query.get("data") or ""
+    if data.startswith("dev:"):
+        handle_device_callback(query, data)
+        return
     if data == "n:main":                    # dari pesan hasil perintah: menu baru, hasil tetap ada
         tg("answerCallbackQuery", {"callback_query_id": query["id"]})
         send_menu()

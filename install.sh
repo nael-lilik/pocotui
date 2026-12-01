@@ -71,7 +71,7 @@ if [ "$UNINSTALL" = 1 ]; then
     "$PREFIX/bin/dashboard_streamlit.py" "$PREFIX/bin/dashboard.html" \
     "$PREFIX/bin/pocotui-dashboard" "$PREFIX/bin/pocotui_dashboard.py" \
     "$PREFIX/bin/camera_stream.py" "$PREFIX/bin/captive_portal.py" "$PREFIX/bin/telegram-bot" \
-    "$PREFIX/bin/kiosk.py" "$PREFIX/bin/pocotui-kiosk" "$PREFIX/bin/usb_installer.py" "$PREFIX/bin/usb_hid.py" "$PREFIX/bin/multiguna.py" "$PREFIX/bin/pkgmgr.py" "$PREFIX/bin/maptiles.py" "$PREFIX/bin/mediaplayer.py" "$PREFIX/bin/smsutil.py" \
+    "$PREFIX/bin/kiosk.py" "$PREFIX/bin/pocotui-kiosk" "$PREFIX/bin/usb_installer.py" "$PREFIX/bin/usb_hid.py" "$PREFIX/bin/multiguna.py" "$PREFIX/bin/pkgmgr.py" "$PREFIX/bin/maptiles.py" "$PREFIX/bin/mediaplayer.py" "$PREFIX/bin/smsutil.py" "$PREFIX/bin/devicecare.py" \
     "$PREFIX/bin/pocotui_env.py"
   rm -f /root/.pocotui_dashboard_sessions.json
   if [ -f "$DASHBOARD_UNIT" ]; then
@@ -200,6 +200,7 @@ install -m 644 "$DIR/pkgmgr.py" "$PREFIX/bin/pkgmgr.py"
 install -m 644 "$DIR/maptiles.py" "$PREFIX/bin/maptiles.py"
 install -m 644 "$DIR/mediaplayer.py" "$PREFIX/bin/mediaplayer.py"
 install -m 644 "$DIR/smsutil.py" "$PREFIX/bin/smsutil.py"
+install -m 644 "$DIR/devicecare.py" "$PREFIX/bin/devicecare.py"
 mkdir -p /var/lib/pocotui/iso; chmod 755 /var/lib/pocotui/iso
 install -m 755 "$DIR/kiosk.py" "$PREFIX/bin/pocotui-kiosk"
 install -m 644 "$DIR/camera_stream.py" "$PREFIX/bin/camera_stream.py"

@@ -603,6 +603,60 @@ def mg_limit_label(kbit):
     return "tanpa batas" if not kbit else ("%g Mbps" % (kbit / 1024.0) if kbit >= 1024 else "%d kbps" % kbit)
 
 
+def render_care_section(cfg, status):
+    """Perawatan baterai, perangkat asing, perintah SMS."""
+    info = control({"cmd": "device"})
+    if not info.get("ok"):
+        return
+    st.markdown("#### 🔋 Perawatan & keamanan")
+    h = info.get("health") or {}
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Kapasitas baterai", "%s%%" % h["capacity_pct"] if h.get("capacity_pct") else "—",
+              "%s siklus" % h["cycles"] if h.get("cycles") is not None else None, delta_color="off")
+    c2.metric("Suhu baterai", "%.1f °C" % h["temp_c"] if h.get("temp_c") is not None else "—")
+    c3.metric("Pengisian", info["charge_status"] if info["charge_supported"] else "tidak didukung kernel")
+    limits = [0, 60, 70, 80, 85, 90]
+    limit = st.radio("Batas pengisian (HP dicolok terus: 80% paling awet)", limits, horizontal=True,
+                     index=limits.index(cfg.get("charge_limit", 0)) if cfg.get("charge_limit", 0) in limits else 0,
+                     format_func=lambda v: "penuh" if not v else "%d%%" % v, disabled=not info["charge_supported"])
+    if limit != cfg.get("charge_limit", 0):
+        action({"cmd": "set", "values": {"charge_limit": limit}}, "Batas pengisian disimpan.")
+
+    alert = st.toggle("Notifikasi perangkat asing ke Telegram (tombol Izinkan/Blokir)", cfg.get("alert_unknown", True))
+    if alert != cfg.get("alert_unknown", True):
+        action({"cmd": "set", "values": {"alert_unknown": alert}}, "Disimpan.")
+    known = info["known"]
+    names = {c.get("mac", "").lower(): c.get("name") or c.get("ip") for c in status.get("clients") or []}
+    with st.expander("Perangkat dikenal (%d)" % len(known)):
+        for mac in sorted(set(known) | set(names)):
+            c1, c2 = st.columns([3, 1])
+            c1.markdown("`%s` %s %s" % (mac, names.get(mac) or "", "" if mac in known else "· **ASING**"))
+            if mac in known:
+                if c2.button("Lupakan", key="forget-" + mac, use_container_width=True):
+                    action({"cmd": "device", "action": "forget", "mac": mac}, "Perangkat dilupakan.")
+            elif c2.button("Izinkan", key="allow-" + mac, type="primary", use_container_width=True):
+                action({"cmd": "device", "action": "allow", "mac": mac}, "Perangkat diizinkan.")
+
+    st.markdown("**Perintah lewat SMS** — kirim `POCO <PIN> STATUS` ke nomor SIM HP ini")
+    c1, c2, c3 = st.columns([1, 1, 2])
+    enabled = c1.toggle("Aktif", cfg.get("sms_commands", False), key="smscmd")
+    if enabled != cfg.get("sms_commands", False):
+        if enabled and not info["sms_pin_set"]:
+            flash("error", "Atur PIN dulu.")
+            st.rerun()
+        action({"cmd": "set", "values": {"sms_commands": enabled}}, "Disimpan.")
+    with st.form("sms-cmd"):
+        pin = st.text_input("PIN baru (4-8 angka)%s" % (" — sudah diatur" if info["sms_pin_set"] else ""),
+                            type="password", max_chars=8)
+        owner = st.text_input("Nomor pemilik (koma; kosong = semua nomor + PIN)", cfg.get("sms_owner", ""))
+        if st.form_submit_button("Simpan"):
+            values = {"sms_owner": owner.strip()}
+            if pin:
+                values["sms_pin"] = pin.strip()
+            submit(cfg, values)
+    st.caption("Perintah: " + ", ".join(info["sms_commands"]) + ". Balasan lewat SMS (pulsa); SMS berisi PIN dihapus.")
+
+
 def render_mg_tab(busy, status):
     """Smart router, server & NAS, monitoring & akses jarak jauh."""
     info = control({"cmd": "mg", "action": "status"}, timeout=40)
@@ -696,6 +750,8 @@ def render_mg_tab(busy, status):
     notify = c2.toggle("Notifikasi Telegram (baterai, error, perangkat baru, kuota, update)", info["notify"])
     if notify != info["notify"]:
         action({"cmd": "set", "values": {"notify_telegram": notify}}, "Disimpan.")
+
+    render_care_section(cfg, status)
 
     st.markdown("#### 🌐 Akses jarak jauh (Tailscale)")
     ts = info["tailscale"]
@@ -1406,6 +1462,9 @@ KIOSK_CSS = """
   label[data-testid="stRadioOption"] > div > div:first-child { display: none; }   /* sembunyikan bulatan radio */
   [data-testid="stWidgetLabel"] p, [data-testid="stCheckbox"] label p { color: #c9d8e4; font-size: 1.05rem; }
   input, textarea { font-size: 1.15rem !important; }
+  .k-chips { display:flex; flex-wrap:wrap; gap:10px; justify-content:center; margin-top:8px; }
+  .k-chips span { background:#0c1926; border:1px solid #1d3448; border-radius:999px; padding:10px 18px;
+                  font-size:1.35rem; color:#e6f0f7; }
 </style>
 """
 
@@ -1486,7 +1545,7 @@ def render_kiosk_live():
             for c in clients[:8]), unsafe_allow_html=True)
 
 
-KIOSK_PAGES = ["🏠 Beranda", "✉️ SMS", "🎬 Media", "📷 Kamera", "🗺️ Peta", "📶 WiFi", "👥 Klien", "🔆 Layar & daya", "🔌 USB", "📦 Paket",
+KIOSK_PAGES = ["🏠 Beranda", "🕒 Jam", "✉️ SMS", "🎬 Media", "📷 Kamera", "🗺️ Peta", "📶 WiFi", "👥 Klien", "🔆 Layar & daya", "🔌 USB", "📦 Paket",
                "💻 Terminal"]
 
 
@@ -1569,6 +1628,83 @@ def render_camera_live(info):
                            mime="image/jpeg", use_container_width=True, key="k-cam-save")
     else:
         st.info("⏳ Menyambungkan kamera…")
+
+
+WEATHER_CODES = {0: ("☀️", "Cerah"), 1: ("🌤️", "Cerah berawan"), 2: ("⛅", "Berawan"), 3: ("☁️", "Mendung"),
+                 45: ("🌫️", "Kabut"), 48: ("🌫️", "Kabut"), 51: ("🌦️", "Gerimis"), 53: ("🌦️", "Gerimis"),
+                 55: ("🌦️", "Gerimis"), 61: ("🌧️", "Hujan ringan"), 63: ("🌧️", "Hujan"), 65: ("🌧️", "Hujan lebat"),
+                 80: ("🌦️", "Hujan lokal"), 81: ("🌧️", "Hujan lokal"), 82: ("⛈️", "Hujan deras"),
+                 95: ("⛈️", "Badai petir"), 96: ("⛈️", "Badai petir"), 99: ("⛈️", "Badai petir")}
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def weather(lat, lon):
+    """Cuaca saat ini dari Open-Meteo (tanpa API key); cache 15 menit."""
+    url = ("https://api.open-meteo.com/v1/forecast?latitude=%.3f&longitude=%.3f"
+           "&current=temperature_2m,relative_humidity_2m,weather_code&timezone=auto" % (lat, lon))
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "POCO-TUI/1.0"}),
+                                    timeout=8) as response:
+            current = json.load(response).get("current") or {}
+        return {"temp": current.get("temperature_2m"), "hum": current.get("relative_humidity_2m"),
+                "code": current.get("weather_code")}
+    except Exception:  # noqa
+        return None
+
+
+def clock_location():
+    """Lokasi cuaca: WEATHER_LAT/WEATHER_LON di .env, atau posisi GPS terakhir."""
+    try:
+        return float(os.environ["WEATHER_LAT"]), float(os.environ["WEATHER_LON"])
+    except (KeyError, ValueError):
+        pass
+    try:
+        gps = collect_status(os.environ.get("POCOTUI_CONFIG", "/etc/pocotui/config.json")).get("gps") or {}
+        points = maptiles.valid_points(gps_points(gps))
+        return points[-1] if points else None
+    except Exception:  # noqa
+        return None
+
+
+@st.fragment(run_every="30s")
+def render_clock_info():
+    import html
+    status = control({"cmd": "status"})
+    device = status.get("device") or {}
+    hs = (status.get("hotspot") or {}).get("state", "off")
+    chips = []
+    if device.get("battery") is not None:
+        chips.append("🔋 %s%%%s" % (device["battery"], " ⚡" if device.get("charging") else ""))
+    chips.append("📶 %s" % ("%d klien" % len(status.get("clients") or []) if hs == "on" else "hotspot mati"))
+    location = clock_location()
+    w = weather(round(location[0], 2), round(location[1], 2)) if location else None
+    if w and w.get("temp") is not None:
+        icon, label = WEATHER_CODES.get(w.get("code"), ("🌡️", ""))
+        chips.insert(0, "%s %.0f°C %s" % (icon, w["temp"], label))
+    st.markdown('<div class="k-chips">%s</div>' % "".join(
+        '<span>%s</span>' % html.escape(c) for c in chips), unsafe_allow_html=True)
+
+
+def render_kiosk_clock():
+    """Jam meja: waktu besar (detik dari JavaScript, tanpa rerun), tanggal, cuaca, baterai, klien."""
+    import streamlit.components.v1 as components
+    components.html("""
+<div style="text-align:center;font-family:system-ui,sans-serif;color:#e6f0f7;padding-top:6vh">
+  <div id="h" style="font-size:min(30vw,190px);font-weight:800;letter-spacing:-.04em;line-height:1"></div>
+  <div id="s" style="font-size:min(7vw,40px);color:#91a8ba;margin-top:4px"></div>
+  <div id="d" style="font-size:min(6vw,30px);color:#c9d8e4;margin-top:18px"></div>
+</div>
+<script>
+const days=['Minggu','Senin','Selasa','Rabu','Kamis','Jumat','Sabtu'];
+const months=['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+function pad(n){return String(n).padStart(2,'0')}
+function tick(){const t=new Date();
+  document.getElementById('h').textContent=pad(t.getHours())+':'+pad(t.getMinutes());
+  document.getElementById('s').textContent=pad(t.getSeconds());
+  document.getElementById('d').textContent=days[t.getDay()]+', '+t.getDate()+' '+months[t.getMonth()]+' '+t.getFullYear();}
+tick(); setInterval(tick,1000);
+</script>""", height=420)
+    render_clock_info()
 
 
 @st.cache_resource
@@ -1912,6 +2048,12 @@ def render_kiosk_device(status, busy):
                        format_func=lambda p: {"eco": "Hemat", "balanced": "Seimbang", "performance": "Cepat"}.get(p, p))
     if profile != cfg["cpu_profile"]:
         kiosk_set({"cpu_profile": profile}, "Profil CPU diubah.")
+    limits = [0, 60, 70, 80, 85, 90]
+    charge = st.radio("Batas pengisian baterai", limits, horizontal=True,
+                      index=limits.index(cfg.get("charge_limit", 0)) if cfg.get("charge_limit", 0) in limits else 0,
+                      format_func=lambda v: "penuh" if not v else "%d%%" % v)
+    if charge != cfg.get("charge_limit", 0):
+        kiosk_set({"charge_limit": charge}, "Batas pengisian disimpan.")
     eco = st.toggle("Hemat otomatis saat baterai ≤ 20%", cfg["auto_eco_battery"])
     if eco != cfg["auto_eco_battery"]:
         kiosk_set({"auto_eco_battery": eco}, "Disimpan.")
@@ -1975,6 +2117,8 @@ def render_kiosk():
         render_kiosk_media()
     elif page == "✉️ SMS":
         render_sms_panel("k-sms")
+    elif page == "🕒 Jam":
+        render_kiosk_clock()
     else:
         status = control({"cmd": "status"})
         if not status.get("ok"):
