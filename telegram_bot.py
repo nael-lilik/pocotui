@@ -382,6 +382,10 @@ def iso_download(url, name, sha256=None, opener=None):
                     out.write(chunk)
                     digest.update(chunk)
                     ISO_DOWNLOAD["done"] += len(chunk)
+                    # Tanpa Content-Length ukuran tidak diketahui di awal: jaga sisa ruang disk.
+                    if not total and ISO_DOWNLOAD["done"] % (64 * 1024 * 1024) < len(chunk) \
+                            and shutil.disk_usage(ISO_DIR).free < 200 * 1024 * 1024:
+                        raise RuntimeError("ruang disk hampir habis")
                     pct = int(ISO_DOWNLOAD["done"] * 100 / total) if total else 0
                     if time.monotonic() - last_report > 120 or (total and pct >= last_pct + 25):
                         last_report, last_pct = time.monotonic(), pct
@@ -466,8 +470,13 @@ def iso_command(text):
             names = []
         if not names:
             return "📭 Belum ada ISO di %s" % ISO_DIR
-        return "💿 ISO di %s:\n" % ISO_DIR + "\n".join(
-            "• %s (%s)" % (n, human(os.path.getsize(os.path.join(ISO_DIR, n)))) for n in names)
+        lines = []
+        for n in names:
+            try:
+                lines.append("• %s (%s)" % (n, human(os.path.getsize(os.path.join(ISO_DIR, n)))))
+            except OSError:
+                continue                            # symlink rusak / terhapus saat dibaca
+        return "💿 ISO di %s:\n" % ISO_DIR + ("\n".join(lines) or "(kosong)")
     if sub == "status":
         if not ISO_DOWNLOAD["thread"]:
             return "Tidak ada unduhan berjalan."
@@ -483,6 +492,13 @@ def iso_command(text):
         name = parts[2] if len(parts) > 2 else ""
         if not ISO_NAME_RE.match(name) or not os.path.isfile(os.path.join(ISO_DIR, name)):
             return "ISO tidak ditemukan. Lihat /iso list"
+        try:
+            import usb_installer
+            attached = usb_installer.Gadget().status().get("file", "")
+        except Exception:  # noqa
+            attached = ""
+        if attached and os.path.realpath(attached) == os.path.realpath(os.path.join(ISO_DIR, name)):
+            return "❌ %s sedang dipasang ke PC. Lepas dulu dari TUI/dashboard." % name
         os.unlink(os.path.join(ISO_DIR, name))
         return "🗑 %s dihapus" % name
     url = parts[1]
@@ -692,6 +708,10 @@ def handle_callback(query):
         tg("answerCallbackQuery", {"callback_query_id": query.get("id"), "text": "Tidak diizinkan"})
         return
     data = query.get("data") or ""
+    if data == "n:main":                    # dari pesan hasil perintah: menu baru, hasil tetap ada
+        tg("answerCallbackQuery", {"callback_query_id": query["id"]})
+        send_menu()
+        return
     if data.startswith("m:") and data[2:] in MENUS:
         menu = data[2:]
         tg("answerCallbackQuery", {"callback_query_id": query["id"]})
@@ -727,7 +747,7 @@ def respond(text, menu_button=False):
         reply = "(tidak ada jawaban)"
     payload = {"chat_id": CHAT_ID, "text": reply[:4000]}
     if menu_button:
-        payload["reply_markup"] = {"inline_keyboard": [[{"text": "☰ Menu", "callback_data": "m:main"}]]}
+        payload["reply_markup"] = {"inline_keyboard": [[{"text": "☰ Menu", "callback_data": "n:main"}]]}
     tg("sendMessage", payload)
 
 
