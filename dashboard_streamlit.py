@@ -429,7 +429,7 @@ def render_dashboard():
         if camera_running and not local_camera:
             st.link_button("Buka live camera viewer", camera_url)
         elif camera_running:
-            st.info("Server hanya menerima koneksi lokal perangkat; atur CAMERA_HOST dan autentikasi TLS untuk viewer jaringan.")
+            st.info("Lihat live dari mana saja: Pengaturan > Webcam (atau tab 📷 Kamera di kiosk, /foto di Telegram).")
         else:
             st.info("Server kamera tidak merespons health check; kamera tidak dipastikan sedang digunakan.")
             if camera_probe_error:
@@ -915,6 +915,7 @@ def render_settings():
 
     # -- Sistem & daya -------------------------------------------------------------
     if section == SETTINGS_SECTIONS[4]:
+        render_volume("set")
         with st.form("system"):
             cpu = st.selectbox("Profil CPU", opt["cpu_profile"], index=opt["cpu_profile"].index(cfg["cpu_profile"]),
                                format_func=lambda v: CPU_LABEL.get(v, v))
@@ -949,6 +950,9 @@ def render_settings():
 
     # -- Webcam --------------------------------------------------------------------
     if section == SETTINGS_SECTIONS[5]:
+        st.markdown("**Live view** (lewat dashboard: aman dibuka dari jaringan/Tailscale, tanpa login kamera terpisah)")
+        render_kiosk_camera()
+        st.markdown("**Kredensial viewer langsung** (port kamera, opsional)")
         with st.form("camera"):
             user = st.text_input("Username viewer", cfg["camera_user"],
                                  help="Kosong = pakai CAMERA_USER di .env (default 'camera').")
@@ -1622,6 +1626,9 @@ def render_camera_live(info):
     frame, error = camera_feed().latest(info)
     if error:
         st.error("Kamera: %s" % error)
+        if "libcamera" in error or "Broken pipe" in error or "503" in error:
+            st.caption("Kamera HP (Poco F1) butuh libcamera: apk add libcamera-gstreamer gstreamer-tools "
+                       "gst-plugins-good — dipasang otomatis saat update. Detail: /run/pocotui/camera.log")
     elif frame:
         st.image(frame, use_container_width=True)
         st.download_button("📸  Simpan foto", frame, file_name=time.strftime("kamera-%Y%m%d-%H%M%S.jpg"),
@@ -1753,6 +1760,7 @@ def render_kiosk_media():
     local = host in ("127.0.0.1", "localhost")
     mode = st.radio("Jenis", ["🎬 Video", "🎵 Musik", "🖼️ Foto", "📻 Radio"], horizontal=True, key="k-media",
                     label_visibility="collapsed")
+    render_volume("k-media")
     if mode == "📻 Radio":
         names = [n for n, _ in mediaplayer.RADIO_PRESETS] + ["URL lain…"]
         pick = st.radio("Stasiun", names, key="k-radio")
@@ -1896,7 +1904,8 @@ def render_kiosk_camera():
         st.error(info.get("error", "Gagal membaca status kamera"))
         return
     if not info["device_exists"]:
-        st.warning("Device kamera tidak ditemukan: %s (atur CAMERA_DEVICE di .env)" % info["device"])
+        st.caption("Catatan: %s tidak ada; kamera dicoba lewat libcamera (kamera HP) — atur CAMERA_DEVICE untuk "
+                   "webcam V4L2." % info["device"])
     if not info["running"]:
         st.info("Server kamera mati.")
         if st.button("📷  Nyalakan kamera", type="primary", key="k-cam-on", use_container_width=True):
@@ -2025,8 +2034,28 @@ def render_kiosk_clients(status, busy):
                 action({"cmd": "client", "mac": mac, "action": "unblock"}, "Blokir dibuka.")
 
 
+def render_volume(prefix):
+    """Slider volume + bisu (PipeWire/PulseAudio/ALSA lewat TUI)."""
+    audio = control({"cmd": "audio"})
+    if not audio.get("ok"):
+        st.caption("🔇 Volume: %s" % audio.get("error", "tidak tersedia"))
+        return
+    c1, c2 = st.columns([4, 1])
+    volume = c1.slider("🔊 Volume", 0, 100, int(audio.get("volume") or 0), step=5, key=prefix + "-vol-%s" % audio.get("volume"))
+    if volume != audio.get("volume"):
+        control({"cmd": "audio", "volume": volume})
+        st.rerun()
+    muted = audio.get("muted")
+    if c2.button("🔈 Bunyikan" if muted else "🔇 Bisu", key=prefix + "-mute", use_container_width=True):
+        control({"cmd": "audio", "mute": not muted})
+        st.rerun()
+    st.caption("Audio: %s%s" % (audio.get("backend", "?"), " · BISU" if muted else ""))
+
+
 def render_kiosk_device(status, busy):
     cfg, opt = status["config"], status["options"]
+    st.markdown('<div class="k-section">Suara</div>', unsafe_allow_html=True)
+    render_volume("k-dev")
     st.markdown('<div class="k-section">Layar</div>', unsafe_allow_html=True)
     levels = opt["brightness"]
     current = min(levels, key=lambda v: abs(v - cfg["brightness"]))

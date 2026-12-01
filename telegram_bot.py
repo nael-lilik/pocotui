@@ -649,6 +649,14 @@ def handle(text):
         return run("bluetoothctl scan on 2>/dev/null; sleep 8; bluetoothctl devices 2>&1; bluetoothctl scan off 2>/dev/null", timeout=20).strip()[:4000] or "(no output)"
     if t in ("/blescan", "blescan", "/ble scan", "ble scan"):
         return run("bluetoothctl scan on 2>/dev/null; sleep 8; bluetoothctl devices 2>&1 | grep -i 'Device' ; bluetoothctl scan off 2>/dev/null", timeout=20).strip()[:4000] or "(no output)"
+    if t == "/volume" or t.startswith("/volume ") or t in ("/mute", "/unmute"):
+        return volume_command(t)
+    if t in ("/foto", "foto", "/photo", "/cctv", "/snapshot"):
+        return photo_command() or "📷 Foto terkirim."
+    if t in ("/kamera on", "/kamera off", "/camera on", "/camera off"):
+        result = tui_control({"cmd": "camera", "action": "start" if t.endswith("on") else "stop"})
+        return ("📷 Kamera %s." % ("dinyalakan" if t.endswith("on") else "dimatikan")) if result.get("ok") \
+            else "❌ %s" % result.get("error", "gagal")
     if t.startswith("/sendsms") or t.startswith("/kirimsms"):
         return send_sms_command(text.strip())
     if t in ("/usage", "usage", "/kuota"):
@@ -665,7 +673,7 @@ def handle(text):
                 "/hotspot clients\n"
                 "/wifiscan\n/btscan\n/blescan\n"
                 "/containers\n/docker ps [-a] | images | stats --no-stream\n"
-                "/sendsms <nomor> <pesan>\n/usage (pemakaian data)\n/apps (server & NAS)\n/remote (Tailscale)\n"
+                "/foto (foto kamera/CCTV)\n/volume [0-100|up|down|mute]\n/kamera on|off\n/sendsms <nomor> <pesan>\n/usage (pemakaian data)\n/apps (server & NAS)\n/remote (Tailscale)\n"
                 "/sms\n/lte\n/iso (unduh ISO untuk USB installer)\n/type <teks> /key <tombol> /mouse (keyboard & mouse USB)\n/ask <q>\n/llm [on|off|auto]\n/help\n"
                 "Atau tanya bebas: baterai, suhu, internet, klien, LTE, IP, RAM.")
     # Pertanyaan umum dijawab lokal dulu; LLM hanya untuk yang tidak dikenali.
@@ -712,6 +720,7 @@ MENUS = {
         [("📶 LTE", "c:/lte"), ("✉️ SMS", "c:/sms")],
         [("💿 ISO", "m:iso"), ("⌨️ Keyboard & mouse", "m:kbd")],
         [("📊 Pemakaian data", "c:/usage"), ("🗄️ Server & NAS", "c:/apps")],
+        [("📷 Foto kamera", "c:/foto")],
         [("📡 Scan WiFi", "c:/wifiscan"), ("🌐 Remote", "c:/remote")],
         [("🧠 LLM", "m:llm"), ("❓ Bantuan", "c:/help")],
     ]),
@@ -742,7 +751,7 @@ MENUS = {
 QUIET_PREFIXES = ("/key", "/mouse", "/llm")
 BOT_COMMANDS = [
     ("menu", "Menu tombol"), ("status", "Status perangkat"), ("hotspot", "Klien hotspot: /hotspot clients"),
-    ("lte", "Status modem LTE"), ("sms", "SMS terbaru"), ("sendsms", "Kirim SMS: /sendsms nomor pesan"), ("iso", "Unduh/daftar ISO"),
+    ("lte", "Status modem LTE"), ("sms", "SMS terbaru"), ("sendsms", "Kirim SMS: /sendsms nomor pesan"), ("foto", "Foto kamera/CCTV"), ("volume", "Volume: /volume 70 | up | down | mute"), ("iso", "Unduh/daftar ISO"),
     ("type", "Ketik teks ke PC (keyboard USB)"), ("key", "Tekan tombol di PC"),
     ("mouse", "Gerak/klik mouse di PC"), ("usage", "Pemakaian data"), ("apps", "Server & NAS"),
     ("remote", "Akses jarak jauh"), ("help", "Bantuan"),
@@ -776,6 +785,95 @@ def tui_control(request, timeout=20):
         return json.loads(data.decode())
     except (OSError, ValueError) as error:
         return {"ok": False, "error": "POCO-TUI tidak bisa dihubungi: %s" % error}
+
+
+def camera_snapshot():
+    """Foto dari server kamera (dinyalakan dulu bila mati). Mengembalikan (jpeg, galat)."""
+    import base64
+    import ssl
+    info = tui_control({"cmd": "camera"})
+    if not info.get("ok"):
+        return None, info.get("error", "POCO-TUI tidak berjalan")
+    started = False
+    if not info.get("running"):
+        result = tui_control({"cmd": "camera", "action": "start"})
+        if not result.get("ok"):
+            return None, result.get("error", "kamera gagal dinyalakan")
+        started = True
+        time.sleep(3)
+    scheme = "https" if info.get("tls") else "http"
+    request = urllib.request.Request("%s://127.0.0.1:%d/snapshot.jpg" % (scheme, info["port"]))
+    if info.get("password"):
+        token = base64.b64encode(("%s:%s" % (info["user"], info["password"])).encode()).decode()
+        request.add_header("Authorization", "Basic " + token)
+    context = None
+    if scheme == "https":
+        context = ssl.create_default_context()
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+    try:
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(request, timeout=25, context=context) as response:
+                    return response.read(), None
+            except urllib.error.HTTPError as error:
+                detail = error.read(300).decode("utf-8", "replace")
+                return None, "kamera: %s" % (re.sub(r"<[^>]+>", " ", detail).strip()[:250] or error)
+            except OSError:
+                time.sleep(2)              # server baru dinyalakan: tunggu sebentar
+        return None, "server kamera tidak menjawab"
+    finally:
+        if started:
+            tui_control({"cmd": "camera", "action": "stop"})
+
+
+def send_photo(jpeg, caption=""):
+    boundary = "pocotui%d" % int(time.time() * 1000)
+    parts = []
+    for name, value in (("chat_id", str(CHAT_ID)), ("caption", caption)):
+        parts.append(("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n"
+                      % (boundary, name, value)).encode())
+    parts.append(("--%s\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"foto.jpg\"\r\n"
+                  "Content-Type: image/jpeg\r\n\r\n" % boundary).encode() + jpeg + b"\r\n")
+    parts.append(("--%s--\r\n" % boundary).encode())
+    request = urllib.request.Request("%s/bot%s/sendPhoto" % (API_URL, TOKEN), data=b"".join(parts),
+                                     headers={"Content-Type": "multipart/form-data; boundary=" + boundary})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        return json.load(response).get("ok")
+
+
+def volume_command(t):
+    """/volume, /volume 70, /volume up|down, /mute, /unmute"""
+    arg = t.split(" ", 1)[1].strip() if " " in t else ""
+    request = {"cmd": "audio"}
+    if t == "/mute" or arg in ("mute", "bisu"):
+        request["mute"] = True
+    elif t == "/unmute" or arg in ("unmute", "bunyi"):
+        request["mute"] = False
+    elif arg in ("up", "naik", "+"):
+        request["delta"] = 10
+    elif arg in ("down", "turun", "-"):
+        request["delta"] = -10
+    elif arg.rstrip("%").isdigit():
+        request["volume"] = int(arg.rstrip("%"))
+    elif arg:
+        return "Format: /volume [0-100 | up | down | mute | unmute]"
+    result = tui_control(request)
+    if not result.get("ok"):
+        return "🔇 %s" % result.get("error", "gagal")
+    return "🔊 Volume %s%%%s (%s)" % (result.get("volume"), " · BISU" if result.get("muted") else "",
+                                    result.get("backend"))
+
+
+def photo_command():
+    jpeg, error = camera_snapshot()
+    if not jpeg:
+        return "📷 ❌ %s" % error
+    try:
+        send_photo(jpeg, "📷 POCO-TUI %s" % time.strftime("%d-%m %H:%M:%S"))
+    except Exception as error:  # noqa
+        return "📷 ❌ gagal mengirim foto: %s" % error
+    return None                              # foto sudah terkirim
 
 
 def handle_device_callback(query, data):

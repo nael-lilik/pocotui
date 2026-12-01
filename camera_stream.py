@@ -46,6 +46,10 @@ def camera_config():
         "port": int(os.environ.get("CAMERA_PORT", "8090")),
         "device": os.environ.get("CAMERA_DEVICE", "/dev/video0"),
         "input_format": os.environ.get("CAMERA_INPUT_FORMAT", "").strip(),
+        # auto: coba V4L2 (ffmpeg) lalu libcamera (GStreamer); kamera HP (Qualcomm CAMSS, mis. Poco F1)
+        # biasanya hanya jalan lewat libcamera.
+        "backend": os.environ.get("CAMERA_BACKEND", "auto").strip().lower() or "auto",
+        "camera_name": os.environ.get("CAMERA_LIBCAMERA_NAME", "").strip(),
         "width": width,
         "height": height,
         "fps": fps,
@@ -78,6 +82,78 @@ def ffmpeg_command(config):
         "-q:v", str(config["quality"]), "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
     ])
     return args
+
+
+def gst_command(config):
+    """libcamera lewat GStreamer: JPEG berurutan ke stdout (dibaca seperti keluaran ffmpeg)."""
+    gst = shutil.which("gst-launch-1.0")
+    if not gst:
+        raise RuntimeError("gst-launch-1.0 tidak ditemukan (apk add gstreamer-tools)")
+    source = ["libcamerasrc"]
+    if config.get("camera_name"):
+        source.append("camera-name=%s" % config["camera_name"])
+    quality = max(10, min(95, 100 - config["quality"] * 3))
+    return [gst, "-q"] + source + [
+        "!", "video/x-raw,width=%d,height=%d" % (config["width"], config["height"]),
+        "!", "videoconvert", "!", "videorate", "!", "video/x-raw,framerate=%d/1" % config["fps"],
+        "!", "jpegenc", "quality=%d" % quality, "!", "fdsink", "fd=1"]
+
+
+def libcamera_available():
+    if not shutil.which("gst-inspect-1.0"):
+        return False
+    try:
+        return subprocess.run(["gst-inspect-1.0", "libcamerasrc"], capture_output=True,
+                              timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+BACKENDS = {"v4l2": ffmpeg_command, "libcamera": gst_command}
+WORKING_BACKEND = []                 # backend yang terakhir berhasil (dipakai duluan)
+
+
+def backend_order(config):
+    if config["backend"] in BACKENDS:
+        return [config["backend"]]
+    order = ["v4l2", "libcamera"]
+    if WORKING_BACKEND:
+        order.remove(WORKING_BACKEND[0])
+        order.insert(0, WORKING_BACKEND[0])
+    return order
+
+
+def open_capture(config, timeout=8):
+    """(proses, buffer, frame pertama, galat) dari backend pertama yang menghasilkan gambar."""
+    errors = []
+    for name in backend_order(config):
+        if name == "libcamera" and not libcamera_available():
+            errors.append("libcamera: plugin libcamerasrc tidak ada (apk add libcamera-gstreamer)")
+            continue
+        errlog = tempfile.TemporaryFile()     # bukan PIPE: pipe penuh bisa membekukan ffmpeg saat streaming
+        try:
+            process = subprocess.Popen(BACKENDS[name](config), stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=errlog, close_fds=True,
+                                       start_new_session=True)
+        except (OSError, RuntimeError) as error:
+            errors.append("%s: %s" % (name, error))
+            continue
+        buffer = bytearray()
+        frame = read_jpeg_frame(process, buffer, timeout if name == "v4l2" else timeout + 4)
+        if frame:
+            if WORKING_BACKEND[:1] != [name]:
+                WORKING_BACKEND[:] = [name]
+                sys.stderr.write("Camera backend: %s\n" % name)
+            return process, buffer, frame, None
+        stop_capture(process)
+        errlog.seek(0)
+        lines = errlog.read()[-2000:].decode("utf-8", "replace").strip().splitlines()
+        detail = lines[-1] if lines else ""
+        errlog.close()
+        errors.append("%s: %s" % (name, detail or "tidak ada frame"))
+    message = "; ".join(errors) or "tidak ada backend kamera"
+    sys.stderr.write("Camera capture failed: %s\n" % message)
+    return None, None, None, message
 
 
 def read_jpeg_frame(process, buffer, timeout):
@@ -196,29 +272,14 @@ def handler_for(config):
             self.end_headers()
             self.wfile.write(data)
 
-        def start_capture(self):
-            try:
-                command = ffmpeg_command(config)
-                return subprocess.Popen(
-                    command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                    stderr=None, close_fds=True, start_new_session=True,
-                )
-            except (OSError, RuntimeError) as error:
-                sys.stderr.write("Camera capture failed: %s\n" % error)
-                return None
-
         def send_snapshot(self):
             if not CAPTURE_LOCK.acquire(blocking=False):
                 self.send_error(503, "Kamera sedang digunakan oleh viewer lain")
                 return
-            process = self.start_capture()
+            process, _buffer, frame, error = open_capture(config)
             try:
-                if not process:
-                    self.send_error(503, "Kamera tidak dapat dimulai")
-                    return
-                frame = read_jpeg_frame(process, bytearray(), 8)
                 if not frame:
-                    self.send_error(503, "Tidak ada frame; periksa driver dan media pipeline V4L2")
+                    self.send_error(503, ("Kamera gagal: %s" % error)[:300])
                     return
                 self.send_response(200)
                 self.send_header("Content-Type", "image/jpeg")
@@ -236,15 +297,10 @@ def handler_for(config):
             if not CAPTURE_LOCK.acquire(blocking=False):
                 self.send_error(503, "Kamera hanya mendukung satu viewer aktif")
                 return
-            process = self.start_capture()
+            process, buffer, frame, error = open_capture(config)
             try:
-                if not process:
-                    self.send_error(503, "Kamera tidak dapat dimulai")
-                    return
-                buffer = bytearray()
-                frame = read_jpeg_frame(process, buffer, 8)
                 if not frame:
-                    self.send_error(503, "Tidak ada frame; periksa driver dan media pipeline V4L2")
+                    self.send_error(503, ("Kamera gagal: %s" % error)[:300])
                     return
                 self.send_response(200)
                 self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=%s" % BOUNDARY)

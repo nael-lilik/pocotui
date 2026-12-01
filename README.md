@@ -235,6 +235,24 @@ Menu > Multi-guna > **Perawatan & keamanan** (juga dashboard > Pengaturan > Mult
   `HOTSPOT ON`, `HOTSPOT OFF`, `LOKASI`, `REBOOT`, `BANTUAN`. Wajib PIN (TUI/dashboard atau `SMS_COMMAND_PIN` di `.env`),
   opsional dibatasi ke nomor pemilik (`SMS_OWNER`). Balasan lewat SMS; SMS berisi PIN dihapus dari modem.
 
+### Kamera HP (libcamera) & tampilan jarak jauh
+
+Kamera Poco F1 (Qualcomm CAMSS) di kernel mainline umumnya tidak bisa dibaca langsung lewat V4L2/ffmpeg
+(`VIDIOC_STREAMON: Broken pipe`); server kamera kini otomatis mencoba **V4L2 lalu libcamera** (GStreamer
+`libcamerasrc`) dan mengingat yang berhasil. Paksa dengan `CAMERA_BACKEND=v4l2|libcamera`, pilih kamera dengan
+`CAMERA_LIBCAMERA_NAME`. Paket `gstreamer-tools gst-plugins-good libcamera-gstreamer` dipasang otomatis.
+
+Melihat kamera dari jauh tanpa membuka port kamera:
+- **Dashboard web** > Pengaturan > Webcam (dan tab 📷 Kamera di kiosk): live view lewat dashboard, ikut login/TLS
+  dashboard; bisa dibuka lewat Tailscale.
+- **Telegram**: `/foto` mengirim foto (kamera dinyalakan sebentar bila mati), `/kamera on|off`.
+
+### Volume
+
+Atur volume speaker/headset dari TUI (Pengaturan > Tampilan & daya > Volume), dashboard (Sistem & daya), kiosk (Layar &
+daya dan tab Media), atau Telegram (`/volume 70`, `/volume up|down`, `/mute`, `/unmute`). Memakai PipeWire (`wpctl`),
+PulseAudio (`pactl`), atau ALSA (`amixer`; kontrol bisa dipaksa dengan `ALSA_CONTROL` / `ALSA_CARD` di `.env`).
+
 ### Watchdog: restart otomatis bila hang
 
 Service `pocotui-watchdog` (dipasang & diaktifkan otomatis oleh `install.sh` dan update) memeriksa tiap 30 detik:
