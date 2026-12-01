@@ -201,7 +201,9 @@ Login memakai token sesi acak di URL (`?auth=`), berlaku 30 hari, disimpan di se
 dicabut lewat **Keluar** atau **Keluar dari semua perangkat**. Setelah 5 password salah, login dikunci 5 menit.
 Jangan membagikan URL yang berisi token. Dashboard memuat koordinat GPS; jangan membukanya ke internet publik.
 
-**Pengaturan dari web.** Halaman **⚙️ Pengaturan** bisa mengubah hampir semua pengaturan yang ada di menu TUI:
+**Pengaturan dari web.** Halaman **⚙️ Pengaturan** bisa mengelola hampir semua yang ada di menu TUI. Pilih
+bagian di baris pilihan; bagian yang dipilih tetap terbuka setelah menekan tombol, dan hanya bagian itu yang
+dimuat (mis. `mmcli` hanya dipanggil saat bagian SMS & LTE dibuka):
 
 | Tab | Isi |
 |---|---|
@@ -210,7 +212,11 @@ Jangan membagikan URL yang berisi token. Dashboard memuat koordinat GPS; jangan 
 | Jaringan | DNS klien, interface upstream, subnet, NAT |
 | Klien | Putuskan / blokir klien yang terhubung, buka blokir |
 | Sistem & daya | Profil CPU, eco otomatis, shutdown baterai, AP idle, hotspot otomatis, kecerahan/timeout/tema layar HP |
+| SMS & LTE | Status modem (status, teknologi, sinyal, operator), inbox SMS: baca, tandai dibaca, hapus |
+| Sistem & daya | (lanjutan) Mulai ulang TUI; reboot / matikan perangkat dengan konfirmasi |
 | Webcam | Username dan password viewer |
+| Update | Versi terpasang, cek update, update sekarang, riwayat update |
+| Log | Log TUI langsung (terbaru di atas) dengan penyaring kata kunci |
 
 Perubahan dikirim ke POCO-TUI lewat kanal kontrol lokal (`/run/pocotui/control.sock`, hanya root), lalu
 TUI memvalidasinya dengan aturan yang sama seperti menu dan menerapkannya; kesalahan ditampilkan per kolom.

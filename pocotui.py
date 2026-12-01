@@ -4502,8 +4502,155 @@ def control_client(app, mac, action):
     return {"ok": True}
 
 
+SMS_PATH_RE = re.compile(r"^/org/freedesktop/ModemManager1/SMS/\d+$")
+
+
+def control_log(app, request):
+    try:
+        count = max(1, min(int(request.get("lines", 200)), 1000))
+    except (TypeError, ValueError):
+        count = 200
+    return {"ok": True, "lines": list(app.logbuf)[-count:]}
+
+
+def control_lte(app):
+    if app.demo:
+        out = "state: connected\naccess tech: lte\nsignal quality: 71% (recent)\noperator name: DEMO"
+        rc = 0
+    else:
+        rc, out = fetch_lte_data()
+    if rc:
+        return {"ok": True, "available": False, "error": out[-200:] or "modem tidak ditemukan"}
+    keys = ("state:", "access tech:", "signal quality:", "operator name:", "power state:", "model:",
+            "manufacturer:", "registration:")
+    info = {}
+    for line in out.splitlines():
+        field = line.rsplit("|", 1)[-1].strip()
+        for key in keys:
+            if field.lower().startswith(key) and key[:-1] not in info:
+                info[key[:-1]] = field.split(":", 1)[1].strip()
+    return {"ok": True, "available": True, "info": info}
+
+
+def control_sms(app, request):
+    action = request.get("action", "list")
+    if action == "list":
+        rc, messages = fetch_sms_inbox(app)
+        app._sms_cache = (time.monotonic(), rc, messages)
+        seen = sms_seen(app)
+        return {"ok": True, "messages": [dict(m, unread=sms_key(m) not in seen) for m in messages]}
+    path = request.get("path", "")
+    messages = (getattr(app, "_sms_cache", None) or (0, 0, []))[2] or []
+    message = next((m for m in messages if m.get("path") == path), None)
+    if not message or not (app.demo or SMS_PATH_RE.match(path)):
+        return {"ok": False, "error": "SMS tidak ditemukan; muat ulang daftar"}
+    if action == "read":
+        sms_mark_seen(app, message)
+        return {"ok": True}
+    if action == "delete":
+        if app.demo:
+            app._sms_demo_deleted = getattr(app, "_sms_demo_deleted", set()) | {message["id"]}
+        else:
+            rc, out = sh(["mmcli", "-m", "any", "--messaging-delete-sms=%s" % path], timeout=8)
+            if rc:
+                return {"ok": False, "error": out[-160:] or "gagal menghapus SMS"}
+        app._sms_cache = None
+        app.log("dashboard web menghapus SMS dari %s" % message["number"])
+        return {"ok": True}
+    return {"ok": False, "error": "aksi SMS tidak dikenal"}
+
+
+def control_update_check(app):
+    if app.demo:
+        return {"ok": True, "installed": True, "output": "(demo) Sudah versi terbaru."}
+    updater = find_updater()
+    if not updater:
+        return {"ok": True, "installed": False,
+                "output": "Auto-update belum dipasang. Jalankan: sudo ./install.sh --auto-update"}
+    rc, out = sh(updater + ["--check"], timeout=90)
+    return {"ok": rc == 0, "installed": True, "output": out or "(tidak ada keluaran)",
+            "error": None if rc == 0 else (out.splitlines()[-1] if out else "cek update gagal")}
+
+
+def control_update_info(app):
+    lines = ["(demo) belum ada riwayat update"] if app.demo else (
+        tail_lines(UPDATE_LOG, 80) or ["(belum ada riwayat update)"])
+    return {"ok": True, "version": VERSION, "installed": bool(app.demo or find_updater()),
+            "log": lines, "last": getattr(app, "_web_update_result", None)}
+
+
+def control_update_run(app):
+    if app.busy:
+        return {"ok": False, "error": "sedang sibuk: %s" % app.busy}
+    updater = find_updater()
+    if not updater and not app.demo:
+        return {"ok": False, "error": "auto-update belum dipasang (sudo ./install.sh --auto-update)"}
+
+    def fn():
+        if app.demo:
+            time.sleep(2)
+            return "(demo) update selesai"
+        rc, out = sh(updater, timeout=600)
+        if rc:
+            raise RuntimeError(out.splitlines()[-1][-160:] if out else "update gagal")
+        return out or "(tidak ada keluaran)"
+
+    def done(out):
+        app._web_update_result = {"ok": True, "output": out, "installed": "update selesai" in out}
+
+    app._web_update_result = {"ok": None, "output": "Update berjalan..."}
+    app.log("dashboard web menjalankan update")
+    app.job("Update POCO-TUI (web)", fn, then=done)
+    return {"ok": True}
+
+
+def control_restart_tui(app):
+    app.log("dashboard web memulai ulang TUI")
+    app.restart_requested = True
+    app.running = False
+    return {"ok": True}
+
+
+def control_power(app, action, confirm):
+    commands = {"reboot": "reboot", "poweroff": "poweroff"}
+    if action not in commands:
+        return {"ok": False, "error": "aksi daya tidak dikenal"}
+    if confirm is not True:
+        return {"ok": False, "error": "butuh konfirmasi"}
+    app.log("dashboard web meminta %s" % action)
+    if app.demo:
+        app.toast("(demo) %s dari web" % action, "info")
+        return {"ok": True}
+
+    def later():
+        time.sleep(2)                      # balasan sempat terkirim ke browser
+        sh(["sh", "-c", "sync; " + commands[action]])
+    threading.Thread(target=later, daemon=True).start()
+    return {"ok": True}
+
+
+# Dijalankan di thread koneksi (bukan thread utama) karena bisa lambat: mmcli, git fetch.
+CONTROL_BACKGROUND = {"log", "lte", "sms", "update_check", "update_info"}
+
+
 def control_dispatch(app, request):
     cmd = request.get("cmd")
+    if cmd == "log":
+        return control_log(app, request)
+    if cmd == "lte":
+        return control_lte(app)
+    if cmd == "sms":
+        return control_sms(app, request)
+    if cmd == "update_check":
+        return control_update_check(app)
+    if cmd == "update_info":
+        return control_update_info(app)
+    if cmd == "update_run":
+        return control_update_run(app)
+    if cmd == "restart_tui":
+        return control_restart_tui(app)
+    if cmd == "power":
+        return control_power(app, request.get("action"), request.get("confirm"))
     if cmd == "status":
         return control_status(app)
     if cmd == "set":
@@ -4563,6 +4710,13 @@ class ControlServer(threading.Thread):
                     raise ValueError("permintaan harus object JSON")
             except (OSError, ValueError) as error:
                 self.reply(conn, {"ok": False, "error": "permintaan tidak valid: %s" % error})
+                return
+            if request.get("cmd") in CONTROL_BACKGROUND:
+                try:
+                    reply = control_dispatch(self.app, request)
+                except Exception as error:  # noqa
+                    reply = {"ok": False, "error": str(error)}
+                self.reply(conn, reply)
                 return
             done, box = threading.Event(), {}
 
