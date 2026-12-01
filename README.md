@@ -242,6 +242,12 @@ Kamera Poco F1 (Qualcomm CAMSS) di kernel mainline umumnya tidak bisa dibaca lan
 `libcamerasrc`) dan mengingat yang berhasil. Paksa dengan `CAMERA_BACKEND=v4l2|libcamera`, pilih kamera dengan
 `CAMERA_LIBCAMERA_NAME`. Paket `gstreamer-tools gst-plugins-good libcamera-gstreamer` dipasang otomatis.
 
+**Gambar magenta bergaris** = data RAW sensor (Bayer) tanpa ISP, terjadi bila kamera HP dibaca lewat V4L2 langsung.
+Mode otomatis kini mencoba **libcamera lebih dulu** (Soft ISP mengolah warna); bila plugin belum ada, dashboard
+menampilkan tombol **Pasang libcamera**. Di dashboard (Webcam) dan kiosk (📷 Kamera) ada **⟳ Putar 90°** (portrait),
+**⇋ Cermin**, dan **🎛️ Atur gambar**: rotasi, resolusi (320x240 s.d. 1920x1080), backend, kecerahan, kontras, dan
+saturasi. Perubahan langsung diterapkan (kamera dimulai ulang). Juga tersedia di TUI (Webcam: Rotasi, Resolusi, Backend).
+
 Mengganti user/sandi webcam (TUI atau dashboard) langsung memulai ulang server kamera yang sedang berjalan, jadi sandi
 baru langsung berlaku. Login langsung ke port kamera (`http://IP-HP:8090`) hanya bisa dari perangkat lain bila
 `CAMERA_HOST` diatur ke alamat jaringan beserta `CAMERA_TLS_CERT`/`CAMERA_TLS_KEY`; tanpa itu server kamera hanya di

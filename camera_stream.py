@@ -95,6 +95,13 @@ HUB = FrameHub()
 BOUNDARY = "pocotui-frame"
 
 
+def env_int(name, default):
+    try:
+        return int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
 def camera_config():
     try:
         width = int(os.environ.get("CAMERA_WIDTH", "640"))
@@ -118,6 +125,13 @@ def camera_config():
         # biasanya hanya jalan lewat libcamera.
         "backend": os.environ.get("CAMERA_BACKEND", "auto").strip().lower() or "auto",
         "camera_name": os.environ.get("CAMERA_LIBCAMERA_NAME", "").strip(),
+        # Penyesuaian gambar (dari TUI/dashboard): rotasi 0/90/180/270, cermin, kecerahan -100..100,
+        # kontras & saturasi dalam persen (100 = normal).
+        "rotate": env_int("CAMERA_ROTATE", 0) % 360,
+        "hflip": os.environ.get("CAMERA_HFLIP", "0").strip() in ("1", "true", "yes", "on"),
+        "brightness": max(-100, min(100, env_int("CAMERA_BRIGHTNESS", 0))),
+        "contrast": max(0, min(200, env_int("CAMERA_CONTRAST", 100))),
+        "saturation": max(0, min(200, env_int("CAMERA_SATURATION", 100))),
         "width": width,
         "height": height,
         "fps": fps,
@@ -144,15 +158,45 @@ def ffmpeg_command(config):
     args.extend([
         "-video_size", "%dx%d" % (config["width"], config["height"]),
         "-i", config["device"],
-        "-an", "-vf",
-        "scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2"
-        % (config["width"], config["height"], config["width"], config["height"]),
+        "-an", "-vf", ffmpeg_filters(config),
         "-q:v", str(config["quality"]), "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
     ])
     return args
 
 
-def gst_command(config):
+def ffmpeg_filters(config):
+    filters = ["scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2"
+               % (config["width"], config["height"], config["width"], config["height"])]
+    if config.get("brightness") or config.get("contrast", 100) != 100 or config.get("saturation", 100) != 100:
+        filters.append("eq=brightness=%.2f:contrast=%.2f:saturation=%.2f" % (
+            config["brightness"] / 100.0, config["contrast"] / 100.0, config["saturation"] / 100.0))
+    if config.get("hflip"):
+        filters.append("hflip")
+    filters += {90: ["transpose=1"], 180: ["hflip", "vflip"], 270: ["transpose=2"]}.get(config.get("rotate"), [])
+    return ",".join(filters)
+
+
+def gst_adjust(config):
+    """Elemen GStreamer untuk warna, cermin, dan rotasi."""
+    elements = []
+    if config.get("brightness") or config.get("contrast", 100) != 100 or config.get("saturation", 100) != 100:
+        elements += ["!", "videobalance", "brightness=%.2f" % (config["brightness"] / 100.0),
+                     "contrast=%.2f" % (config["contrast"] / 100.0),
+                     "saturation=%.2f" % (config["saturation"] / 100.0)]
+    if config.get("hflip"):
+        elements += ["!", "videoflip", "method=horizontal-flip"]
+    method = {90: "clockwise", 180: "rotate-180", 270: "counterclockwise"}.get(config.get("rotate"))
+    if method:
+        elements += ["!", "videoflip", "method=%s" % method]
+    return elements
+
+
+def gst_command_any_size(config):
+    """Cadangan bila sensor/ISP tidak bisa memberi ukuran yang diminta: ambil ukuran bawaan lalu skala."""
+    return gst_command(config, fixed_source=False)
+
+
+def gst_command(config, fixed_source=True):
     """libcamera lewat GStreamer: JPEG berurutan ke stdout (dibaca seperti keluaran ffmpeg)."""
     gst = shutil.which("gst-launch-1.0")
     if not gst:
@@ -161,9 +205,11 @@ def gst_command(config):
     if config.get("camera_name"):
         source.append("camera-name=%s" % config["camera_name"])
     quality = max(10, min(95, 100 - config["quality"] * 3))
-    return [gst, "-q"] + source + [
-        "!", "video/x-raw,width=%d,height=%d" % (config["width"], config["height"]),
-        "!", "videoconvert", "!", "videorate", "!", "video/x-raw,framerate=%d/1" % config["fps"],
+    size = "width=%d,height=%d" % (config["width"], config["height"])
+    head = ["!", "video/x-raw," + size, "!", "videoconvert"] if fixed_source else \
+        ["!", "videoconvert", "!", "videoscale", "!", "video/x-raw," + size]
+    return [gst, "-q"] + source + head + gst_adjust(config) + [
+        "!", "videorate", "!", "video/x-raw,framerate=%d/1" % config["fps"],
         "!", "jpegenc", "quality=%d" % quality, "!", "fdsink", "fd=1"]
 
 
@@ -177,14 +223,18 @@ def libcamera_available():
         return False
 
 
-BACKENDS = {"v4l2": ffmpeg_command, "libcamera": gst_command}
+BACKENDS = {"libcamera": gst_command, "libcamera-scale": gst_command_any_size, "v4l2": ffmpeg_command}
 WORKING_BACKEND = []                 # backend yang terakhir berhasil (dipakai duluan)
 
 
 def backend_order(config):
+    if config["backend"] == "libcamera":
+        return ["libcamera", "libcamera-scale"]
     if config["backend"] in BACKENDS:
         return [config["backend"]]
-    order = ["v4l2", "libcamera"]
+    # libcamera dulu: kamera HP (sensor RAW/Bayer) lewat V4L2 langsung menghasilkan gambar magenta
+    # bergaris karena tidak ada ISP; libcamera (Soft ISP) mengolah warnanya. V4L2 untuk webcam UVC biasa.
+    order = ["libcamera", "libcamera-scale", "v4l2"]
     if WORKING_BACKEND:
         order.remove(WORKING_BACKEND[0])
         order.insert(0, WORKING_BACKEND[0])
@@ -195,7 +245,9 @@ def open_capture(config, timeout=8):
     """(proses, buffer, frame pertama, galat) dari backend pertama yang menghasilkan gambar."""
     errors = []
     for name in backend_order(config):
-        if name == "libcamera" and not libcamera_available():
+        if name.startswith("libcamera") and not libcamera_available():
+            if name == "libcamera-scale":
+                continue
             errors.append("libcamera: plugin libcamerasrc tidak ada (apk add libcamera-gstreamer)")
             continue
         errlog = tempfile.TemporaryFile()     # bukan PIPE: pipe penuh bisa membekukan ffmpeg saat streaming
