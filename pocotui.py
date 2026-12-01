@@ -69,6 +69,7 @@ load_project_env()
 import multiguna as mg  # noqa: E402  (butuh .env sudah dimuat)
 import pkgmgr  # noqa: E402
 import smsutil  # noqa: E402
+import devicecare  # noqa: E402
 APN = os.environ.get("APN", "")
 GPS_ENABLED_VALUE = os.environ.get("GPS_ENABLED", "1").strip().lower()
 if GPS_ENABLED_VALUE not in ("1", "true", "yes", "on", "0", "false", "no", "off"):
@@ -718,6 +719,12 @@ DEFAULTS = dict(
     data_quota_gb=0,                    # kuota bulanan upstream; 0 = tanpa kuota
     notify_telegram=True,               # notifikasi penting ke chat bot Telegram
     auto_update=True,                   # TUI juga memeriksa update tiap jam (cadangan cron/timer)
+    charge_limit=0,                     # batas pengisian baterai (%); 0 = isi penuh
+    sms_commands=False,                 # perintah lewat SMS: "POCO <PIN> STATUS"
+    sms_pin="",                         # kosong = SMS_COMMAND_PIN di .env
+    sms_owner="",                       # nomor pemilik (koma); kosong = SMS_OWNER di .env / semua nomor + PIN
+    alert_unknown=True,                 # notifikasi Telegram + tombol blokir untuk perangkat asing
+    known_macs=[],                      # perangkat yang sudah diizinkan
 )
 QUOTA_CHOICES = [0, 5, 10, 20, 30, 50, 100, 200]
 
@@ -730,6 +737,7 @@ class Config:
         self.d["dns"] = list(DEFAULTS["dns"])
         self.d["blocked"] = []
         self.d["speed_limits"] = {}
+        self.d["known_macs"] = []
         try:
             with open(path) as f:
                 self.d.update(json.load(f))
@@ -4527,6 +4535,11 @@ def multiguna_tick(app):
                     app.log("batas kecepatan diterapkan: %d klien" % len(applied))
             except RuntimeError as error:
                 app.log("ERR batas kecepatan: %s" % error)
+        if not app.demo:
+            try:
+                app.charge_status = app.charger.apply(app.cfg["charge_limit"], (data.get("bat") or {}).get("pct"))
+            except OSError as error:
+                app.charge_status = "gagal: %s" % error
         mg_notifications(app, data, clients)
         sms_notifications(app)
     except Exception as error:  # noqa
@@ -4541,14 +4554,26 @@ def mg_notifications(app, data, clients):
     # Baterai lemah sudah diperingatkan bot Telegram (self_check): tidak diduplikasi di sini.
     if app.hs.state == "error":
         notify("hotspot", "⚠️ Hotspot error: %s" % (app.hs.error or "?"), enabled)
-    macs = {c.get("mac") for c in clients if c.get("mac")}
+    macs = {c.get("mac").lower() for c in clients if c.get("mac")}
+    known = set(app.cfg["known_macs"])
+    if not known and macs and app.hs.state == "on":
+        # Pertama kali: perangkat yang sudah tersambung dianggap milik sendiri.
+        app.post(lambda m=sorted(macs): set_cfg(app, "known_macs", m, note=False))
+        known = set(macs)
     if app.mg_seen is None or app.hs.state != "on":
         app.mg_seen = macs                     # awal/hotspot mati: jangan banjiri notifikasi
     else:
         for client in clients:
-            if client.get("mac") and client["mac"] not in app.mg_seen:
-                notify("client-" + client["mac"], "📱 Perangkat terhubung: %s (%s)" % (
-                    client.get("name") or "tanpa nama", client.get("ip") or client["mac"]), enabled)
+            mac = (client.get("mac") or "").lower()
+            if not mac or mac in app.mg_seen:
+                continue
+            label = "%s (%s, %s)" % (client.get("name") or "tanpa nama", client.get("ip") or "-", mac)
+            if mac not in known and app.cfg["alert_unknown"]:
+                notify("unknown-" + mac, "🚨 Perangkat ASING terhubung: %s" % label, enabled, markup={
+                    "inline_keyboard": [[{"text": "✅ Izinkan", "callback_data": "dev:allow:" + mac},
+                                         {"text": "⛔ Blokir", "callback_data": "dev:block:" + mac}]]})
+            else:
+                notify("client-" + mac, "📱 Perangkat terhubung: %s" % label, enabled)
         app.mg_seen |= macs
     quota = app.cfg["data_quota_gb"]
     if quota:
@@ -4562,11 +4587,73 @@ def mg_notifications(app, data, clients):
                 break
 
 
+def sms_pin(app):
+    return app.cfg["sms_pin"] or os.environ.get("SMS_COMMAND_PIN", "").strip()
+
+
+def sms_command_status(app):
+    d = app.stats.d or {}
+    bat = d.get("bat") or {}
+    lte = ""
+    try:
+        _key, rc, out = fetch_lte_data()
+        for line in out.splitlines() if not rc else []:
+            if "signal quality" in line:
+                lte = " Sinyal %s." % line.split(":", 1)[1].strip().split(" ")[0]
+    except Exception:  # noqa
+        pass
+    return "POCO: hotspot %s, %d klien, baterai %s%% (%s), upstream %s.%s" % (
+        {"on": "AKTIF", "off": "mati"}.get(app.hs.state, app.hs.state), len(d.get("clients") or []),
+        bat.get("pct", "?"), bat.get("status", "?"), app.hs.active_upstream or d.get("upif") or "-", lte)
+
+
+def sms_last_location(app):
+    recorder = getattr(app, "gps_recorder", None)
+    track = list(getattr(recorder, "track", []) or [])
+    if not track:
+        return "POCO: belum ada posisi GPS."
+    p = track[-1]
+    return "POCO: lokasi %.6f,%.6f (%s) https://www.openstreetmap.org/?mlat=%.6f&mlon=%.6f#map=17/%.6f/%.6f" % (
+        p["latitude"], p["longitude"], p.get("timestamp", "")[:16], p["latitude"], p["longitude"],
+        p["latitude"], p["longitude"])
+
+
+def sms_run_command(app, message, command):
+    """Jalankan perintah SMS dan balas ke pengirim. Dipanggil dari thread multi-guna."""
+    app.log("perintah SMS %s dari %s" % (command, message["number"]))
+    if command == "STATUS":
+        reply = sms_command_status(app)
+    elif command == "HOTSPOT ON":
+        app.post(lambda: start_hotspot(app) if app.hs.state != "on" else None)
+        reply = "POCO: menyalakan hotspot %s." % app.cfg["ssid"]
+    elif command == "HOTSPOT OFF":
+        app.post(lambda: stop_hotspot(app) if app.hs.state == "on" else None)
+        reply = "POCO: mematikan hotspot."
+    elif command == "LOKASI":
+        reply = sms_last_location(app)
+    elif command == "REBOOT":
+        reply = "POCO: reboot dalam 10 detik."
+        threading.Timer(10, lambda: sh(["sh", "-c", "sync; reboot"])).start()
+    else:
+        reply = "POCO perintah: " + ", ".join(devicecare.SMS_COMMANDS) + ". Format: POCO <PIN> <PERINTAH>"
+    try:
+        smsutil.send(message["number"], reply)
+        smsutil.record(sms_history_path(), message["number"], reply, True)
+    except smsutil.SMSError as error:
+        app.log("ERR balasan SMS: %s" % error)
+    # SMS perintah berisi PIN: hapus dari modem.
+    sh(["mmcli", "-m", "any", "--messaging-delete-sms=%s" % message["path"]], timeout=8)
+    app.notifier.notify("smscmd-" + sms_key(message), "📲 Perintah SMS %s dari %s dijalankan." % (
+        command, message["number"]), app.cfg["notify_telegram"])
+
+
 def sms_notifications(app):
-    """Teruskan SMS masuk yang baru ke Telegram (sekali per pesan)."""
-    if app.demo or not app.cfg["notify_telegram"] or time.monotonic() < getattr(app, "_sms_notify_next", 0):
+    """Perintah lewat SMS + teruskan SMS masuk yang baru ke Telegram (sekali per pesan)."""
+    commands = app.cfg["sms_commands"] and sms_pin(app)
+    if app.demo or not (app.cfg["notify_telegram"] or commands) \
+            or time.monotonic() < getattr(app, "_sms_notify_next", 0):
         return
-    app._sms_notify_next = time.monotonic() + 60
+    app._sms_notify_next = time.monotonic() + (20 if commands else 60)
     try:
         _rc, messages = fetch_sms_inbox(app)
     except Exception:  # noqa
@@ -4576,8 +4663,14 @@ def sms_notifications(app):
     if known is None:                      # pertama kali: jangan kirim ulang SMS lama
         app._sms_notified = keys
         return
+    owners = devicecare.owner_numbers(app.cfg["sms_owner"] or os.environ.get("SMS_OWNER", ""))
     for message in reversed(messages):
-        if sms_key(message) not in known:
+        if sms_key(message) in known:
+            continue
+        command = devicecare.parse_sms_command(message["text"], sms_pin(app)) if commands else None
+        if command and (not owners or any(devicecare.same_number(message["number"], o) for o in owners)):
+            sms_run_command(app, message, command)
+        elif app.cfg["notify_telegram"]:
             app.notifier.notify("sms-" + sms_key(message), "✉️ SMS dari %s:\n%s" % (
                 message["number"], message["text"][:1500]), True)
     app._sms_notified = known | keys
@@ -4842,6 +4935,28 @@ def pkg_menu(app):
     return MenuScreen("Paket sistem", build)
 
 
+def control_device(app, request):
+    """Perangkat dikenal (izinkan/lupakan) + status perawatan baterai."""
+    action = request.get("action", "info")
+    if action == "info":
+        return {"ok": True, "known": list(app.cfg["known_macs"]), "charge_status": app.charge_status,
+                "charge_supported": app.charger.supported() or app.demo,
+                "charge_method": app.charger.method, "health": devicecare.battery_health(),
+                "sms_pin_set": bool(sms_pin(app)), "sms_pin_env": bool(os.environ.get("SMS_COMMAND_PIN")),
+                "sms_commands": list(devicecare.SMS_COMMANDS)}
+    mac = str(request.get("mac", "")).lower()
+    if not MAC_RE.match(mac):
+        return {"ok": False, "error": "MAC tidak valid"}
+    known = [m for m in app.cfg["known_macs"] if m != mac]
+    if action == "allow":
+        known.append(mac)
+    elif action != "forget":
+        return {"ok": False, "error": "aksi tidak dikenal"}
+    set_cfg(app, "known_macs", sorted(known), note=False)
+    app.log("perangkat %s %s" % (mac, "diizinkan" if action == "allow" else "dilupakan"))
+    return {"ok": True}
+
+
 def control_camera(app, request):
     """Kiosk/dashboard: status & nyala/mati server kamera. Kredensial hanya lewat socket root."""
     action = request.get("action", "status")
@@ -4895,6 +5010,68 @@ def control_pkg(app, request):
     return {"ok": False, "error": "aksi tidak dikenal"}
 
 
+def battery_lines(app):
+    h = devicecare.battery_health() if not app.demo else {
+        "pct": 83, "status": "Charging", "health": "Good", "cycles": 412, "temp_c": 31.5, "capacity_pct": 87.2}
+    if not h:
+        return ["", "  Baterai tidak terbaca."]
+
+    def val(key, fmt="%s"):
+        return fmt % h[key] if h.get(key) is not None else "-"
+    return ["", "  Isi        " + val("pct", "%s%%") + "  (" + val("status") + ")",
+            "  Kondisi    " + val("health"),
+            "  Kapasitas  " + val("capacity_pct", "%s%% dari desain"),
+            "  Siklus     " + val("cycles"),
+            "  Suhu       " + val("temp_c", "%.1f °C"), "",
+            "  Batas isi  " + ("%d%%" % app.cfg["charge_limit"] if app.cfg["charge_limit"] else "mati"),
+            "  Kontrol    " + (app.charger.method or "tidak didukung kernel"),
+            "  Status     " + app.charge_status]
+
+
+def known_menu(app):
+    def build(a):
+        known = a.cfg["known_macs"]
+        names = {c.get("mac", "").lower(): c.get("name") for c in (a.stats.d or {}).get("clients") or []}
+        items = [Item(mac, lambda a, m=mac: confirm(a, "Lupakan %s? (akan dianggap asing lagi)" % m,
+                                                    lambda: set_cfg(a, "known_macs", [x for x in a.cfg["known_macs"]
+                                                                                      if x != m], note=False)),
+                      value=names.get(mac) or "", desc="Tekan untuk melupakan") for mac in known]
+        connected = [m for m in names if m and m not in known]
+        for mac in connected:
+            items.append(Item("+ " + mac, lambda a, m=mac: set_cfg(a, "known_macs", sorted(a.cfg["known_macs"] + [m]),
+                                                                    note=False),
+                              value=names.get(mac) or "", desc="Tersambung, belum dikenal: tekan untuk izinkan"))
+        return items or [Item("(belum ada)", lambda a: None)]
+    return MenuScreen("Perangkat dikenal", build)
+
+
+def sms_command_menu(app):
+    def set_pin(a):
+        a.push(EditScreen("PIN perintah SMS", "", lambda v: set_cfg(a, "sms_pin", v, note=False),
+                          lambda t: None if re.fullmatch(r"[0-9]{4,8}", t or "") else "PIN 4-8 angka", 8,
+                          "4-8 angka; dipakai: POCO <PIN> STATUS"))
+
+    def set_owner(a):
+        a.push(EditScreen("Nomor pemilik", a.cfg["sms_owner"], lambda v: set_cfg(a, "sms_owner", v, note=False),
+                          None, 60, "Pisahkan dengan koma. Kosong = semua nomor (tetap butuh PIN)"))
+
+    def build(a):
+        return [
+            Item("Perintah SMS", lambda a: toggle(a, "sms_commands", note=False),
+                 value="ON" if a.cfg["sms_commands"] else "mati"),
+            Item("PIN", set_pin, value="diatur" if sms_pin(a) else "BELUM ADA"),
+            Item("Nomor pemilik", set_owner, value=(a.cfg["sms_owner"] or os.environ.get("SMS_OWNER", "")
+                                                    or "semua")[:24]),
+            Item("Cara pakai", lambda a: a.push(TextView("Perintah lewat SMS", [
+                "", "  Kirim SMS ke nomor SIM di HP ini:", "",
+                "    POCO <PIN> <PERINTAH>", "", "  Perintah:"] +
+                ["    %-11s %s" % (k, v) for k, v in devicecare.SMS_COMMANDS.items()] +
+                ["", "  Balasan dikirim lewat SMS; SMS perintah dihapus",
+                 "  dari modem karena berisi PIN. Pakai pulsa SIM."]))),
+        ]
+    return MenuScreen("Perintah lewat SMS", build)
+
+
 def multiguna_menu(app):
     def build(a):
         ad = mg.adblock_status()
@@ -4929,6 +5106,22 @@ def multiguna_menu(app):
             Item("Notifikasi Telegram", lambda a: toggle(a, "notify_telegram", note=False),
                  value="ON" if a.cfg["notify_telegram"] else "mati",
                  desc="Baterai lemah, hotspot error, perangkat baru, kuota"),
+            Section("Perawatan & keamanan"),
+            Item("Batas pengisian baterai", lambda a: a.push(chooser(
+                a, "Batas pengisian", [("Isi penuh (mati)" if v == 0 else "%d%% (disarankan 80%%)" % v
+                                        if v == 80 else "%d%%" % v, v) for v in devicecare.LIMIT_CHOICES],
+                a.cfg["charge_limit"], lambda v: set_cfg(a, "charge_limit", v, note=False))),
+                value=lambda a: ("%d%% · " % a.cfg["charge_limit"] if a.cfg["charge_limit"] else "")
+                + (a.charge_status if a.charger.supported() or a.demo else "tidak didukung"),
+                desc="Baterai awet untuk HP yang dicolok terus"),
+            Item("Kesehatan baterai", lambda a: a.push(TextView("Kesehatan baterai", battery_lines(a)))),
+            Item("Notifikasi perangkat asing", lambda a: toggle(a, "alert_unknown", note=False),
+                 value=lambda a: "ON · %d dikenal" % len(a.cfg["known_macs"]) if a.cfg["alert_unknown"] else "mati",
+                 desc="Telegram + tombol Izinkan/Blokir untuk MAC baru"),
+            Item("Perangkat dikenal", lambda a: a.push(known_menu(a))),
+            Item("Perintah lewat SMS", lambda a: a.push(sms_command_menu(a)),
+                 value=lambda a: "ON" if a.cfg["sms_commands"] and sms_pin(a) else "mati",
+                 desc="Kendalikan HP lewat SMS: POCO <PIN> STATUS"),
             Item("Akses jarak jauh (Tailscale)",
                  lambda a: require_deps(a, "tailscale", lambda: (a.demo or tailscale_service(), a.push(tailscale_menu(a)))),
                  desc="Akses HP & app server dari mana saja"),
@@ -5403,8 +5596,14 @@ CONTROL_SETTINGS = {
     "data_quota_gb": (_choice(QUOTA_CHOICES), False, None),
     "notify_telegram": (_boolean, False, None),
     "auto_update": (_boolean, False, None),
+    "charge_limit": (_choice(devicecare.LIMIT_CHOICES), False, None),
+    "sms_commands": (_boolean, False, None),
+    "sms_pin": (_text(lambda t: None if not t or re.fullmatch(r"[0-9]{4,8}", t) else "PIN 4-8 angka"), False, None),
+    "sms_owner": (_text(lambda t: None if not t or re.fullmatch(r"[0-9+ ,]{6,80}", t) else "nomor tidak valid"),
+                  False, None),
+    "alert_unknown": (_boolean, False, None),
 }
-SECRET_SETTINGS = ("psk", "camera_password")
+SECRET_SETTINGS = ("psk", "camera_password", "sms_pin")
 
 
 def device_summary(app):
@@ -5748,6 +5947,8 @@ def control_dispatch(app, request):
         return control_pkg(app, request)
     if cmd == "camera":
         return control_camera(app, request)
+    if cmd == "device":
+        return control_device(app, request)
     if cmd == "hid":
         return control_hid(app, request)
     if cmd == "hid_toggle":
@@ -5950,6 +6151,8 @@ class App:
         self.mg_next = 0.0
         self.mg_seen = None
         self.mg_apps = ({}, None, 0.0)
+        self.charger = devicecare.ChargeLimiter()
+        self.charge_status = "-"
         self.auto_update_next = time.monotonic() + 600      # pertama 10 menit setelah mulai
         self.auto_update_running = False
         self.logbuf = collections.deque(maxlen=300)
@@ -6612,6 +6815,7 @@ class App:
         scr.refresh()
 
     def shutdown(self):
+        self.charger.release()
         try:
             self.usage.save()
         except Exception:  # noqa

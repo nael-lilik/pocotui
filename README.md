@@ -222,6 +222,24 @@ untuk root pakai `sudo`/`doas` setelah login. `ttyd` dipasang bersama paket kios
   sekitar** mengunduh area 1/2/5 km (maks. 400 tile) untuk perjalanan tanpa sinyal. Opsi `.env`: `MAP_TILE_URL`,
   `MAP_ONLINE=0` (hanya cache), `MAP_CACHE_MB` (default 300), `MAP_TILE_DIR`.
 
+### Perawatan & keamanan
+
+Menu > Multi-guna > **Perawatan & keamanan** (juga dashboard > Pengaturan > Multi-guna):
+
+- **Batas pengisian baterai** (60/70/80/85/90%): HP yang dicolok terus berhenti mengisi di batas itu dan lanjut
+  mengisi saat turun 5%. Memakai `charge_control_end_threshold`, `charge_behaviour`, atau `input_suspend` sesuai
+  dukungan kernel; bila tidak ada, ditampilkan "tidak didukung". **Kesehatan baterai**: kapasitas vs desain, siklus, suhu.
+- **Perangkat asing**: MAC baru yang belum dikenal memicu notifikasi Telegram dengan tombol **✅ Izinkan / ⛔ Blokir**.
+  Perangkat yang tersambung saat fitur pertama aktif dianggap milik sendiri; kelola di "Perangkat dikenal".
+- **Perintah lewat SMS** (berguna saat tanpa internet): kirim `POCO <PIN> STATUS` ke nomor SIM HP. Perintah: `STATUS`,
+  `HOTSPOT ON`, `HOTSPOT OFF`, `LOKASI`, `REBOOT`, `BANTUAN`. Wajib PIN (TUI/dashboard atau `SMS_COMMAND_PIN` di `.env`),
+  opsional dibatasi ke nomor pemilik (`SMS_OWNER`). Balasan lewat SMS; SMS berisi PIN dihapus dari modem.
+
+### Mode jam di kiosk
+
+Tab **🕒 Jam**: jam besar dengan detik, tanggal, cuaca saat ini (Open-Meteo, tanpa API key; lokasi dari GPS atau
+`WEATHER_LAT`/`WEATHER_LON`), baterai, dan jumlah klien. Cocok sebagai jam meja saat HP dicolok.
+
 ### SMS: terima & kirim
 
 Inbox, **tulis SMS baru**, **balas**, dan riwayat **terkirim** tersedia di TUI (Menu > Inbox SMS), dashboard web
