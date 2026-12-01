@@ -213,6 +213,15 @@ Mode kiosk punya tab **💻 Terminal**: terminal penuh (ttyd) di layar HP, denga
 mendengarkan di 127.0.0.1 (tidak terjangkau dari jaringan) dan dibuka lewat `login`, jadi tetap perlu user & sandi HP;
 untuk root pakai `sudo`/`doas` setelah login. `ttyd` dipasang bersama paket kiosk dan saat update.
 
+### Kamera & peta GPS di kiosk
+
+- Tab **📷 Kamera**: nyalakan/matikan server kamera dan lihat live langsung di layar HP, lalu simpan foto. Dashboard
+  membaca stream memakai user/sandi webcam, jadi tidak ada login kamera terpisah (satu viewer pada satu waktu).
+- Tab **🗺️ Peta** (juga dashboard > Monitor > GPS & Peta): peta OpenStreetMap dengan lintasan dan posisi GPS. Tile yang
+  pernah tampil **disimpan di HP** (`/var/lib/pocotui/tiles`) dan dipakai lagi saat offline; tombol **Simpan peta
+  sekitar** mengunduh area 1/2/5 km (maks. 400 tile) untuk perjalanan tanpa sinyal. Opsi `.env`: `MAP_TILE_URL`,
+  `MAP_ONLINE=0` (hanya cache), `MAP_CACHE_MB` (default 300), `MAP_TILE_DIR`.
+
 ### Paket sistem
 
 Cari, pasang, hapus, dan upgrade paket sistem (apk di postmarketOS, apt di Debian) dari Menu > **Paket sistem**,

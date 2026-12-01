@@ -16,6 +16,7 @@ import urllib.request
 import streamlit as st
 
 from serve_dashboard import collect_status
+import maptiles
 
 
 st.set_page_config(
@@ -124,6 +125,30 @@ def gps_map_html(points):
     """
 
 
+def gps_points(gps):
+    """Lintasan dari Redis; bila kosong pakai posisi terakhir."""
+    track = list(gps.get("track") or [])
+    if not track:
+        location = (gps.get("latest") or {}).get("parsed_location") or {}
+        if location.get("latitude") is not None and location.get("longitude") is not None:
+            track = [location]
+    return track
+
+
+def render_gps_map(points, height=420, zoom=None):
+    """Peta dengan tile OSM ter-cache lokal; jatuh ke peta SVG polos bila tile tidak tersedia."""
+    svg, info = maptiles.render_svg(points, width=800, height=height, zoom=zoom, budget=3.0)
+    if not svg:
+        st.markdown(gps_map_html(points), unsafe_allow_html=True)
+        return None
+    st.markdown(svg, unsafe_allow_html=True)
+    if info["missing"] == info["tiles"]:
+        st.caption("Tile peta belum ada di cache dan tidak bisa diunduh (offline): tampil lintasan saja.")
+    elif info["missing"]:
+        st.caption("Memuat %d tile peta…" % info["missing"])
+    return info
+
+
 def render_dashboard():
     try:
         data = collect_status(os.environ.get("POCOTUI_CONFIG", "/etc/pocotui/config.json"))
@@ -191,9 +216,9 @@ def render_dashboard():
             st.metric("Memori", f"{system['memory_percent']}%" if system["memory_percent"] is not None else "—")
             st.metric("Temperatur", f"{system['temperature_c']} °C" if system["temperature_c"] is not None else "—")
         st.subheader("Peta lintasan GPS lokal")
-        st.markdown(gps_map_html(gps.get("track", [])), unsafe_allow_html=True)
+        render_gps_map(gps_points(gps), height=360)
         if gps.get("track"):
-            st.caption("Peta lokal tanpa tile eksternal. Koordinat bersifat sensitif.")
+            st.caption("Tile peta di-cache di HP (bisa dipakai offline). Koordinat bersifat sensitif.")
 
     with tabs[1]:
         st.subheader("Klien hotspot")
@@ -271,7 +296,7 @@ def render_dashboard():
             if not gps["available"]:
                 st.warning(gps.get("reason", "Redis tidak tersedia"))
         with map_col:
-            st.markdown(gps_map_html(gps.get("track", [])), unsafe_allow_html=True)
+            render_gps_map(gps_points(gps))
         if latest:
             with st.expander("Data GPS mentah terakhir di Redis"):
                 st.code(latest.get("raw_gps_data", json.dumps(latest, ensure_ascii=False, indent=2))[:12000])
@@ -1413,7 +1438,7 @@ def render_kiosk_live():
             for c in clients[:8]), unsafe_allow_html=True)
 
 
-KIOSK_PAGES = ["🏠 Beranda", "📷 Kamera", "📶 WiFi", "👥 Klien", "🔆 Layar & daya", "🔌 USB", "📦 Paket",
+KIOSK_PAGES = ["🏠 Beranda", "📷 Kamera", "🗺️ Peta", "📶 WiFi", "👥 Klien", "🔆 Layar & daya", "🔌 USB", "📦 Paket",
                "💻 Terminal"]
 
 
@@ -1496,6 +1521,78 @@ def render_camera_live(info):
                            mime="image/jpeg", use_container_width=True, key="k-cam-save")
     else:
         st.info("⏳ Menyambungkan kamera…")
+
+
+@st.cache_resource
+def map_prefetch_state():
+    return {"running": False, "done": 0, "total": 0, "result": None}
+
+
+def start_map_prefetch(lat, lon, radius):
+    state = map_prefetch_state()
+    if state["running"]:
+        return
+
+    def progress(done, total):
+        state["done"], state["total"] = done, total
+
+    def run():
+        try:
+            state["result"] = maptiles.prefetch(lat, lon, radius_km=radius, progress=progress)
+        except Exception as error:  # noqa
+            state["result"] = {"error": str(error)}
+        finally:
+            state["running"] = False
+    state.update(running=True, done=0, total=0, result=None)
+    threading.Thread(target=run, daemon=True).start()
+
+
+@st.fragment(run_every="10s")
+def render_kiosk_map_live(zoom):
+    try:
+        gps = collect_status(os.environ.get("POCOTUI_CONFIG", "/etc/pocotui/config.json")).get("gps") or {}
+    except Exception:
+        gps = {}
+    points = gps_points(gps)
+    if not points:
+        st.info("Belum ada posisi GPS. Pastikan GPS aktif (TUI > Monitoring & layanan > GPS) dan HP melihat langit.")
+        return None
+    render_gps_map(points, height=520, zoom=zoom)
+    last = maptiles.valid_points(points)[-1]
+    st.caption("Posisi: %.6f, %.6f · %d titik lintasan" % (last[0], last[1], len(points)))
+    return last
+
+
+def render_kiosk_map():
+    zoom = st.select_slider("Zoom", options=list(range(10, 19)), value=st.session_state.get("k-zoom", 16),
+                            key="k-zoom")
+    last = render_kiosk_map_live(zoom)
+    st.markdown('<div class="k-section">Peta offline</div>', unsafe_allow_html=True)
+    stats = maptiles.cache_stats()
+    st.caption("%d tile tersimpan (%.1f MB) di %s" % (stats["tiles"], stats["bytes"] / 1048576, stats["dir"]))
+    state = map_prefetch_state()
+    if state["running"]:
+        st.progress(state["done"] / max(1, state["total"]), text="Menyimpan peta %d/%d" % (state["done"], state["total"]))
+        time.sleep(1.5)
+        st.rerun()
+    elif state["result"]:
+        result = state["result"]
+        if result.get("error"):
+            st.error(result["error"])
+        else:
+            st.success("Peta tersimpan: %d tile%s" % (result["ok"], ", %d gagal (offline?)" % result["failed"]
+                                                       if result["failed"] else ""))
+    radius = st.radio("Radius", [1, 2, 5], index=1, horizontal=True, format_func=lambda r: "%d km" % r)
+    c1, c2 = st.columns(2)
+    if c1.button("⬇️  Simpan peta sekitar", disabled=state["running"] or not last, use_container_width=True,
+                 type="primary"):
+        start_map_prefetch(last[0], last[1], radius)
+        st.rerun()
+    if c2.button("🗑  Hapus cache peta", disabled=state["running"], use_container_width=True):
+        maptiles.clear()
+        state["result"] = None
+        st.rerun()
+    st.caption("Peta dari OpenStreetMap; tile yang pernah dilihat otomatis tersimpan untuk dipakai offline.")
 
 
 def render_kiosk_camera():
@@ -1713,6 +1810,8 @@ def render_kiosk():
         render_kiosk_terminal()
     elif page == "📷 Kamera":
         render_kiosk_camera()
+    elif page == "🗺️ Peta":
+        render_kiosk_map()
     else:
         status = control({"cmd": "status"})
         if not status.get("ok"):
