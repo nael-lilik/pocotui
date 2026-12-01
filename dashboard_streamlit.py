@@ -432,10 +432,10 @@ FIELD_LABEL = {
 }
 
 
-def control(request):
+def control(request, timeout=15):
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.settimeout(15)
+            sock.settimeout(timeout)
             sock.connect(CONTROL_SOCKET)
             sock.sendall((json.dumps(request) + "\n").encode("utf-8"))
             data = b""
@@ -486,6 +486,9 @@ def action(request, success):
     st.rerun()
 
 
+SETTINGS_SECTIONS = ["WiFi", "Jaringan", "Klien", "SMS & LTE", "Sistem & daya", "Webcam", "Update", "Log"]
+
+
 def render_settings():
     st.title("⚙️ Pengaturan POCO-TUI")
     if not os.environ.get("DASHBOARD_PASSWORD"):
@@ -529,10 +532,13 @@ def render_settings():
         if st.button("Terapkan sekarang (restart hotspot)", type="primary", disabled=busy):
             action({"cmd": "hotspot", "action": "restart"}, "Hotspot dimulai ulang dengan pengaturan baru.")
 
-    tabs = st.tabs(["WiFi", "Jaringan", "Klien", "Sistem & daya", "Webcam"])
+    # Pilihan bagian disimpan di session_state: tetap di bagian yang sama setelah tombol ditekan
+    # (st.tabs kembali ke tab pertama setiap rerun), dan hanya bagian aktif yang dimuat.
+    section = st.radio("Bagian", SETTINGS_SECTIONS, horizontal=True, key="settings_section",
+                       label_visibility="collapsed")
 
     # -- WiFi ----------------------------------------------------------------------
-    with tabs[0]:
+    if section == SETTINGS_SECTIONS[0]:
         with st.form("wifi"):
             ssid = st.text_input("SSID (nama WiFi)", cfg["ssid"], max_chars=32)
             open_wifi = st.checkbox("WiFi terbuka (tanpa kata sandi)", value=not cfg["psk_set"])
@@ -571,7 +577,7 @@ def render_settings():
                 submit(cfg, values)
 
     # -- Jaringan ------------------------------------------------------------------
-    with tabs[1]:
+    if section == SETTINGS_SECTIONS[1]:
         with st.form("network"):
             dns_names = [d["name"] for d in opt["dns"]]
             current_dns = next((d["name"] for d in opt["dns"] if d["servers"] == cfg["dns"]), dns_names[0])
@@ -587,7 +593,7 @@ def render_settings():
                 submit(cfg, {"dns": servers, "upstream": upstream, "subnet": subnet, "nat": nat})
 
     # -- Klien ---------------------------------------------------------------------
-    with tabs[2]:
+    if section == SETTINGS_SECTIONS[2]:
         clients = status["clients"]
         if not clients:
             st.info("Belum ada klien terhubung.")
@@ -609,8 +615,12 @@ def render_settings():
             if c2.button("Buka blokir", key="unblock-" + mac, use_container_width=True):
                 action({"cmd": "client", "mac": mac, "action": "unblock"}, "Blokir dibuka.")
 
+    # -- SMS & LTE -----------------------------------------------------------------
+    if section == SETTINGS_SECTIONS[3]:
+        render_modem_tab()
+
     # -- Sistem & daya -------------------------------------------------------------
-    with tabs[3]:
+    if section == SETTINGS_SECTIONS[4]:
         with st.form("system"):
             cpu = st.selectbox("Profil CPU", opt["cpu_profile"], index=opt["cpu_profile"].index(cfg["cpu_profile"]),
                                format_func=lambda v: CPU_LABEL.get(v, v))
@@ -635,8 +645,10 @@ def render_settings():
                              "idle_hotspot_timeout": 1800 if idle else 0, "autostart": autostart,
                              "brightness": brightness, "screen_timeout": timeout, "theme": theme})
 
+        render_power_zone(busy)
+
     # -- Webcam --------------------------------------------------------------------
-    with tabs[4]:
+    if section == SETTINGS_SECTIONS[5]:
         with st.form("camera"):
             user = st.text_input("Username viewer", cfg["camera_user"],
                                  help="Kosong = pakai CAMERA_USER di .env (default 'camera').")
@@ -652,6 +664,109 @@ def render_settings():
                 elif password:
                     values["camera_password"] = password
                 submit(cfg, values, "Kredensial webcam disimpan. Mulai ulang camera stream agar berlaku.")
+
+    # -- Update --------------------------------------------------------------------
+    if section == SETTINGS_SECTIONS[6]:
+        render_update_tab(busy)
+
+    # -- Log -----------------------------------------------------------------------
+    if section == SETTINGS_SECTIONS[7]:
+        render_log_tab()
+
+
+def render_modem_tab():
+    lte = control({"cmd": "lte"})
+    st.markdown("**Modem LTE**")
+    if not lte.get("ok") or not lte.get("available"):
+        st.info("Modem tidak terdeteksi%s." % (": %s" % lte["error"] if lte.get("error") else ""))
+    else:
+        info = lte["info"]
+        cols = st.columns(4)
+        cols[0].metric("Status", info.get("state", "—"))
+        cols[1].metric("Teknologi", info.get("access tech", "—"))
+        cols[2].metric("Sinyal", info.get("signal quality", "—").split(" ")[0])
+        cols[3].metric("Operator", info.get("operator name", "—"))
+    st.markdown("**Inbox SMS**")
+    sms = control({"cmd": "sms", "action": "list"}, timeout=40)
+    if not sms.get("ok"):
+        st.warning("Gagal membaca SMS: %s" % sms.get("error", ""))
+        return
+    messages = sms["messages"]
+    if not messages:
+        st.caption("Inbox kosong.")
+    for message in messages:
+        title = "%s%s · %s" % ("● " if message.get("unread") else "", message["number"],
+                               message.get("timestamp", "")[:16].replace("T", " "))
+        with st.expander(title):
+            st.write(message.get("text") or "(pesan kosong)")
+            c1, c2 = st.columns(2)
+            if message.get("unread") and c1.button("Tandai sudah dibaca", key="read-" + message["path"]):
+                control({"cmd": "sms", "action": "read", "path": message["path"]})
+                st.rerun()
+            if c2.button("Hapus SMS", key="del-" + message["path"]):
+                show_result(control({"cmd": "sms", "action": "delete", "path": message["path"]}, timeout=20),
+                            "SMS dihapus.")
+                st.rerun()
+
+
+def render_power_zone(busy):
+    st.markdown("**Perangkat**")
+    st.caption("Mulai ulang TUI memakai versi terpasang terbaru; hotspot tetap berjalan.")
+    if st.button("Mulai ulang TUI", disabled=busy):
+        action({"cmd": "restart_tui"}, "TUI dimulai ulang; muat ulang halaman dalam beberapa detik.")
+    confirm = st.checkbox("Saya mengerti perangkat akan reboot/mati dan koneksi hotspot terputus")
+    c1, c2 = st.columns(2)
+    if c1.button("Reboot perangkat", disabled=not confirm, use_container_width=True):
+        action({"cmd": "power", "action": "reboot", "confirm": True}, "Perangkat akan reboot.")
+    if c2.button("Matikan perangkat", disabled=not confirm, use_container_width=True):
+        action({"cmd": "power", "action": "poweroff", "confirm": True}, "Perangkat akan dimatikan.")
+
+
+def render_update_tab(busy):
+    info = control({"cmd": "update_info"})
+    if not info.get("ok"):
+        st.warning(info.get("error", "Gagal membaca info update"))
+        return
+    st.metric("Versi terpasang", info["version"])
+    if not info["installed"]:
+        st.info("Auto-update belum dipasang. Di perangkat, dari folder clone Git: "
+                "`sudo ./install.sh --auto-update`.")
+        return
+    c1, c2 = st.columns(2)
+    if c1.button("Cek update", use_container_width=True):
+        with st.spinner("Memeriksa GitHub..."):
+            result = control({"cmd": "update_check"}, timeout=100)
+        st.session_state["update_check"] = result
+    if c2.button("Update sekarang", type="primary", disabled=busy, use_container_width=True):
+        action({"cmd": "update_run"}, "Update berjalan di perangkat; hotspot tetap berjalan.")
+    checked = st.session_state.get("update_check")
+    if checked:
+        (st.code if checked.get("ok") else st.error)(checked.get("output") or checked.get("error"))
+    last = info.get("last")
+    if last:
+        if last.get("ok") is None:
+            st.info("Update sedang berjalan… tekan Muat ulang status untuk memperbarui.")
+        else:
+            if last.get("installed"):
+                st.success("Update terakhir dari web selesai.")
+            st.code(last.get("output", ""))
+            if last.get("installed"):
+                st.caption("Pakai versi baru: Sistem & daya > Mulai ulang TUI.")
+    with st.expander("Riwayat update"):
+        st.code("\n".join(info["log"][-60:]))
+
+
+def render_log_tab():
+    log = control({"cmd": "log", "lines": 300})
+    if not log.get("ok"):
+        st.warning(log.get("error", "Gagal membaca log"))
+        return
+    lines = log["lines"]
+    keyword = st.text_input("Saring log", placeholder="mis. ERR, hotspot, upstream")
+    if keyword:
+        lines = [line for line in lines if keyword.lower() in line.lower()]
+    st.code("\n".join(reversed(lines)) or "(kosong)", language=None)
+    st.caption("Terbaru di atas · %d baris" % len(lines))
 
 
 
