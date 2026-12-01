@@ -95,8 +95,7 @@ memasang dependensi yang baru dibutuhkan versi terbaru (mis. `seatd` untuk kiosk
 yang sudah ada.
 
 `--update` tidak mengambil perubahan dari Git; jalankan `git pull` dulu, atau pakai auto-update. Jika
-dashboard berjalan, servicenya dimulai ulang. TUI yang sedang berjalan memakai versi baru setelah dibuka
-ulang (hotspot tidak diputus). Bot Telegram yang berjalan manual perlu dimulai ulang.
+dashboard berjalan, servicenya dimulai ulang. TUI yang sedang berjalan dimulai ulang otomatis ke versi baru setelah update selesai (ditunda bila sedang ada proses; hotspot tidak diputus). Bot Telegram yang berjalan manual perlu dimulai ulang.
 
 Jika Streamlit terpasang, installer mengaktifkan service dashboard saat boot (`pocotui-dashboard` di OpenRC
 atau `pocotui-dashboard.service` di systemd), bind ke `127.0.0.1:7890`. Kendalikan dengan
@@ -315,7 +314,7 @@ sudo ./install.sh --no-auto-update   # matikan
 ```
 
 Dari layar HP: Menu > **Update POCO-TUI** > **Cek update** atau **Update sekarang** (dengan konfirmasi).
-Setelah update terpasang, pilih **Mulai ulang TUI** untuk memakai versi baru; hotspot tetap berjalan.
+Setelah update terpasang, TUI **dimulai ulang otomatis** ke versi baru (hotspot tetap berjalan).
 **Riwayat update** menampilkan isi log update.
 
 Auto-update memakai salinan source terpisah di `/opt/pocotui` milik root, di-clone dari remote `origin`

@@ -3930,6 +3930,41 @@ def find_updater():
     return None
 
 
+def restart_flag_path():
+    return os.path.join(RUN, "restart-requested")
+
+
+def request_update_restart(app):
+    """Tandai bahwa versi baru terpasang; TUI memulai ulang dirinya begitu tidak sibuk."""
+    try:
+        write_private(restart_flag_path(), str(int(time.time())))
+    except OSError:
+        pass
+
+
+def check_update_restart(app):
+    """Dipanggil dari tick: update OTA (update.sh/menu/web) menulis penanda restart-requested."""
+    now = time.monotonic()
+    if now - getattr(app, "_restart_check_at", 0) < 2:
+        return
+    app._restart_check_at = now
+    if not os.path.exists(restart_flag_path()):
+        return
+    blocker = restart_blocker(app)
+    if blocker:
+        if not getattr(app, "_restart_wait_logged", False):
+            app._restart_wait_logged = True
+            app.log("versi baru terpasang; mulai ulang TUI menunggu (%s)" % blocker)
+        return
+    try:
+        os.unlink(restart_flag_path())
+    except OSError:
+        return
+    app.log("versi baru terpasang; TUI dimulai ulang otomatis")
+    app.restart_requested = True
+    app.running = False
+
+
 def update_menu(app):
     state = {"result": None}
 
@@ -3951,7 +3986,8 @@ def update_menu(app):
             state["result"] = out
             a.push(TextView(label, out.splitlines() or ["(kosong)"]))
             if "update selesai" in out:
-                a.toast("Update terpasang. Pilih 'Mulai ulang TUI' untuk memakai versi baru", "good", 8)
+                request_update_restart(a)
+                a.toast("Update terpasang; TUI dimulai ulang otomatis ke versi baru", "good", 8)
 
         a.job(label, fn, then=done)
 
@@ -4695,6 +4731,8 @@ def control_update_run(app):
 
     def done(out):
         app._web_update_result = {"ok": True, "output": out, "installed": "update selesai" in out}
+        if "update selesai" in out:
+            request_update_restart(app)
 
     app._web_update_result = {"ok": None, "output": "Update berjalan..."}
     app.log("dashboard web menjalankan update")
@@ -5269,6 +5307,7 @@ class App:
             self.toast("Hotspot berhenti tiba-tiba!", "bad", 8)
             self.wake()
         self.update_safety_automations()
+        check_update_restart(self)
         self.update_cpu_power_profile()
 
     def update_cpu_power_profile(self):
@@ -5433,6 +5472,11 @@ class App:
             self.gps_recorder.start()
         self.control = ControlServer(self)
         self.control.start()
+        # Proses ini sudah menjalankan kode terpasang terbaru: penanda restart lama tidak berlaku.
+        try:
+            os.unlink(restart_flag_path())
+        except OSError:
+            pass
         self.log("%s v%s mulai%s" % ("POCO-TUI", VERSION, " (mode demo)" if self.demo else ""))
         if self.demo:
             self.log("Mode demo: tidak ada perubahan pada sistem")

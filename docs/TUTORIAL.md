@@ -222,10 +222,10 @@ Atau langsung dari layar HP:
 
 1. Menu > **Update POCO-TUI > Cek update** untuk melihat commit baru yang tersedia.
 2. **Update sekarang**, lalu **YA, lanjutkan**. Tunggu sampai muncul "Update terpasang".
-3. **Mulai ulang TUI (pakai versi baru)**. Hotspot tidak diputus.
+3. TUI dimulai ulang otomatis ke versi baru. Hotspot tidak diputus.
 
 Setiap jam perangkat mengambil commit baru dari GitHub ke salinan `/opt/pocotui` milik root, lalu memasang
-ulang program. Hotspot tidak diputus; TUI memakai versi baru setelah dibuka ulang. Riwayat ada di
+ulang program. Hotspot tidak diputus; TUI dimulai ulang otomatis ke versi baru. Riwayat ada di
 `/var/log/pocotui-update.log`. Matikan dengan `sudo ./install.sh --no-auto-update`.
 
 **Update manual:**
