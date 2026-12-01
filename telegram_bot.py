@@ -864,6 +864,11 @@ def main():
                        "reply_markup": keyboard_markup("main")})
     threading.Thread(target=self_check, daemon=True).start()
     while True:
+        try:                               # heartbeat untuk watchdog (deteksi loop polling macet)
+            with open("/run/pocotui-bot.heartbeat" if os.geteuid() == 0 else "/tmp/pocotui-bot.heartbeat", "w") as f:
+                f.write(str(int(time.time())))
+        except OSError:
+            pass
         res = tg("getUpdates", {"offset": OFFSET, "timeout": 25})
         if res.get("ok"):
             for u in res.get("result", []):
