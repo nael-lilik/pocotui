@@ -986,7 +986,138 @@ def logout_button():
         st.rerun()
 
 
+# ---------------------------------------------------------------------------- kiosk
+# Tampilan untuk layar HP (mode kiosk): satu kolom, kartu & tombol besar untuk jari, QR gabung WiFi.
+KIOSK_CSS = """
+<style>
+  .block-container { max-width: 720px; padding: 0.8rem 0.9rem 2rem; }
+  header[data-testid="stHeader"], [data-testid="stToolbar"] { display: none; }
+  .k-hero { border-radius: 18px; padding: 18px 20px; margin-bottom: 12px;
+            background: linear-gradient(140deg, #0f2a3d, #0a1723); border: 1px solid #1d3448; }
+  .k-hero.on { background: linear-gradient(140deg, #0f3d34, #0a231d); border-color: #1f6b56; }
+  .k-hero .k-state { font-size: 2.1rem; font-weight: 800; letter-spacing: -.02em; color: #e6f0f7; }
+  .k-hero .k-sub { color: #91a8ba; font-size: 1.05rem; margin-top: 2px; }
+  .k-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+  .k-card { border-radius: 14px; padding: 14px 16px; background: #0c1926; border: 1px solid #1d3448; }
+  .k-card .k-label { color: #91a8ba; font-size: .85rem; text-transform: uppercase; letter-spacing: .06em; }
+  .k-card .k-value { color: #e6f0f7; font-size: 1.6rem; font-weight: 700; margin-top: 4px;
+                     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .k-section { color: #91a8ba; font-size: .85rem; text-transform: uppercase; letter-spacing: .08em;
+               margin: 18px 2px 8px; }
+  .k-client { display: flex; justify-content: space-between; padding: 10px 14px; border-radius: 12px;
+              background: #0c1926; border: 1px solid #1d3448; margin-bottom: 6px; color: #e6f0f7; }
+  .k-client span { color: #91a8ba; }
+  .k-qr { background: #ffffff; border-radius: 14px; padding: 12px; display: inline-block; }
+  .k-qr svg { width: 220px; height: 220px; display: block; }
+  [data-testid="stButton"] button { min-height: 3.6rem; border-radius: 14px; }
+  [data-testid="stButton"] button p { font-size: 1.2rem; font-weight: 600; }
+</style>
+"""
+
+
+def kiosk_qr_svg(payload):
+    """SVG QR via qrencode (sudah dipakai TUI). None bila tidak tersedia."""
+    import shutil
+    import subprocess
+    if not shutil.which("qrencode"):
+        return None
+    try:
+        out = subprocess.run(["qrencode", "-t", "SVG", "-m", "1", "-o", "-", payload],
+                             capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    svg = out.stdout
+    start = svg.find("<svg")
+    return svg[start:] if out.returncode == 0 and start >= 0 else None
+
+
+def kiosk_card(label, value):
+    import html
+    return ('<div class="k-card"><div class="k-label">%s</div><div class="k-value">%s</div></div>'
+            % (html.escape(label), html.escape(str(value))))
+
+
+@st.fragment(run_every="5s")
+def render_kiosk_live():
+    import html
+    status = control({"cmd": "status"})
+    try:
+        data = collect_status(os.environ.get("POCOTUI_CONFIG", "/etc/pocotui/config.json"))
+    except Exception:
+        data = {}
+    if not status.get("ok"):
+        st.error(status.get("error", "POCO-TUI tidak berjalan"))
+        return
+    hs, cfg = status["hotspot"], status["config"]
+    on = hs["state"] == "on"
+    label = {"on": "Hotspot AKTIF", "off": "Hotspot MATI", "starting": "Menyalakan…",
+             "stopping": "Mematikan…", "error": "Hotspot ERROR"}.get(hs["state"], hs["state"])
+    sub = cfg["ssid"] + (" · lewat %s" % hs["upstream"] if on and hs.get("upstream") else "")
+    if hs.get("error"):
+        sub = hs["error"]
+    st.markdown('<div class="k-hero %s"><div class="k-state">%s</div><div class="k-sub">%s</div></div>'
+                % ("on" if on else "", html.escape(label), html.escape(sub)), unsafe_allow_html=True)
+
+    busy = bool(status.get("busy")) or hs["state"] in ("starting", "stopping")
+    can_act = bool(os.environ.get("DASHBOARD_PASSWORD"))
+    if can_act:
+        if on:
+            if st.button("⏻  Matikan hotspot", disabled=busy, key="k-stop", use_container_width=True):
+                control({"cmd": "hotspot", "action": "stop"})
+                st.rerun()
+        elif st.button("⏻  Nyalakan hotspot", type="primary", disabled=busy, key="k-start", use_container_width=True):
+            control({"cmd": "hotspot", "action": "start"})
+            st.rerun()
+    if status.get("busy"):
+        st.caption("Sedang: %s" % status["busy"])
+
+    device = status.get("device") or {}
+    lte = data.get("lte") or {}
+    clients = status.get("clients") or []
+    cards = [
+        kiosk_card("Klien", len(clients) if on else "—"),
+        kiosk_card("Baterai", "%s%%%s" % (device["battery"], " ⚡" if device.get("charging") else "")
+                   if device.get("battery") is not None else "—"),
+        kiosk_card("Upstream", device.get("upstream") or "—"),
+        kiosk_card("Sinyal LTE", lte.get("signal", "—").split(" ")[0] if isinstance(lte, dict) else "—"),
+    ]
+    st.markdown('<div class="k-grid">%s</div>' % "".join(cards), unsafe_allow_html=True)
+
+    if on and clients:
+        st.markdown('<div class="k-section">Perangkat terhubung</div>', unsafe_allow_html=True)
+        st.markdown("".join(
+            '<div class="k-client">%s<span>%s</span></div>'
+            % (html.escape(c.get("name") or "(tanpa nama)"), html.escape(c.get("ip") or ""))
+            for c in clients[:8]), unsafe_allow_html=True)
+
+
+def render_kiosk():
+    st.markdown(KIOSK_CSS, unsafe_allow_html=True)
+    render_kiosk_live()
+    st.markdown('<div class="k-section">Gabung WiFi</div>', unsafe_allow_html=True)
+    join = control({"cmd": "wifi_join"})
+    if join.get("ok"):
+        svg = kiosk_qr_svg(join["payload"])
+        if svg:
+            st.markdown('<div class="k-qr">%s</div>' % svg, unsafe_allow_html=True)
+            st.caption("Pindai dengan kamera HP untuk langsung tersambung.")
+        st.markdown("**SSID:** %s" % join["ssid"])
+        if join["psk"]:
+            if st.toggle("Tampilkan kata sandi", key="k-psk"):
+                st.code(join["psk"], language=None)
+        else:
+            st.caption("WiFi terbuka (tanpa kata sandi).")
+    st.markdown('<div class="k-section">Tampilan</div>', unsafe_allow_html=True)
+    if st.button("Dashboard lengkap", key="k-full", use_container_width=True):
+        st.query_params["view"] = "full"
+        st.rerun()
+    st.caption("Kembali ke TUI: tahan POWER ±3 detik · keyboard: VOL+")
+
+
 if authenticated():
+    if st.query_params.get("view") == "kiosk":
+        render_kiosk()
+        st.stop()
     logout_button()
     page = st.radio("Halaman", ["📊 Monitor", "⚙️ Pengaturan"], horizontal=True, label_visibility="collapsed")
     if page.endswith("Pengaturan"):

@@ -2048,9 +2048,15 @@ class Stats(threading.Thread):
 # Layar-layar UI
 # ----------------------------------------------------------------------------
 class Item:
-    def __init__(self, label, action=None, value=None, danger=False, enabled=True):
+    def __init__(self, label, action=None, value=None, danger=False, enabled=True, desc="", section=False):
         self.label, self.action, self.value = label, action, value
         self.danger, self.enabled = danger, enabled
+        self.desc = desc            # satu baris penjelasan, tampil di bawah saat item dipilih
+        self.section = section      # judul kelompok: tidak bisa dipilih
+
+
+def Section(title):
+    return Item(title, section=True)
 
 
 class MenuScreen:
@@ -2068,10 +2074,12 @@ class MenuScreen:
                 app.pop()
             return
         self.sel = min(self.sel, n - 1)
-        if ev == "up":
-            self.sel = (self.sel - 1) % n
-        elif ev == "down":
-            self.sel = (self.sel + 1) % n
+        if ev in ("up", "down"):
+            step = -1 if ev == "up" else 1
+            for _ in range(n):                       # lompati judul kelompok
+                self.sel = (self.sel + step) % n
+                if not items[self.sel].section:
+                    break
         elif ev == "ok":
             it = items[self.sel]
             if it.enabled and it.action:
@@ -2087,9 +2095,12 @@ class MenuScreen:
         h, w = app.size()
         items = self.build(app)
         app.header(" %s " % self.title)
-        rows = h - 4                        # baris 1 .. h-4
         n = len(items)
         self.sel = min(self.sel, max(0, n - 1))
+        while n and items[self.sel].section and self.sel < n - 1:
+            self.sel += 1                            # jangan berhenti di judul kelompok
+        desc = items[self.sel].desc if n else ""
+        rows = h - (5 if desc else 4)               # sisakan satu baris untuk deskripsi
         top = max(0, min(self.sel - rows // 2, n - rows))
         S, c = app.sym, app.c
         for r in range(rows):
@@ -2098,6 +2109,11 @@ class MenuScreen:
                 break
             it = items[idx]
             y = 1 + r
+            if it.section:
+                title = " %s " % it.label.upper()
+                app.put(y, 0, " " * w, c["dim"])
+                app.put(y, 1, S["h"] * 2 + title + S["h"] * max(0, w - len(title) - 4), c["dim"])
+                continue
             sel = idx == self.sel
             label = it.label
             val = it.value(app) if callable(it.value) else (it.value or "")
@@ -2110,7 +2126,10 @@ class MenuScreen:
         if top > 0:
             app.put(1, w - 2, S["up"], c["acc_b"])
         if top + rows < n:
-            app.put(h - 4, w - 2, S["dn"], c["acc_b"])
+            app.put(rows, w - 2, S["dn"], c["acc_b"])
+        if desc:
+            app.put(h - 3, 0, " " * w, c["dim"])
+            app.put(h - 3, 1, ("i " + desc)[:w - 2], c["dim"])
         app.footer(self.hints)
 
 
@@ -2273,9 +2292,15 @@ class TerminalMapScreen:
         points, current, recorder = self.get_points(app)
         if not points:
             status = recorder.state if recorder else "GPS tidak tersedia"
-            app.put(2, 2, "Belum ada posisi GPS valid.", app.c["warn"])
-            app.put(3, 2, status, app.c["dim"])
-            app.put(5, 2, "Peta ini menggambar lintasan lokal; tidak mengunduh tile peta.", app.c["dim"])
+            h, w = app.size()
+            lines = [("Menunggu posisi GPS", app.c["warn_b"]), ("", 0)]
+            lines += [(line, app.c["dim"]) for line in textwrap.wrap(status, max(10, w - 6))]
+            lines += [("", 0)] + [(line, app.c["dim"]) for line in textwrap.wrap(
+                "Peta menggambar jejak lokal tanpa internet. Bawa HP ke luar ruangan agar GPS "
+                "mendapat sinyal satelit.", max(10, w - 6))]
+            top = max(2, (h - len(lines)) // 2)
+            for i, (line, attr) in enumerate(lines):
+                app.put(top + i, max(1, (w - len(line)) // 2), line, attr)
             if not dashboard:
                 app.footer(self.hints)
             return
@@ -2362,8 +2387,15 @@ class DashScreen:
         if bat.get("pct") is not None:
             chg = "+" if (bat.get("status") or "").lower().startswith("charg") else ""
             btxt = "%d%%%s  " % (bat["pct"], chg)
-        app.header(" %s POCO-TUI v%s " % (S["logo"], VERSION),
-                   "%s %s  %s%s " % (S["on"] if hs.state == "on" else S["off"], state, btxt, time.strftime("%H:%M")))
+        clients = len(d.get("clients") or [])
+        chips = [
+            "%s %s" % (S["on"] if hs.state == "on" else S["off"], state),
+            time.strftime("%H:%M"),
+            btxt.strip(),
+            ("%d klien" % clients) if hs.state == "on" else "",
+            ("%s %s" % (S["upl"], hs.active_upstream)) if hs.state == "on" and hs.active_upstream else "",
+        ]
+        app.header(" %s POCO-TUI " % S["logo"], app.status_chips(chips))
         app.tabbar(1, self.TABS, self.tab)
         y0, y1 = 2, h - 2
         if self.tab == 4:
@@ -2857,14 +2889,18 @@ def show_password(app):
     app.push(TextView("Kredensial WiFi", lines))
 
 
-def show_qr(app):
-    c = app.cfg
-
+def wifi_qr_payload(c):
+    """Teks QR standar "WIFI:" (dipindai kamera HP untuk langsung bergabung)."""
     def esc(s):
         return re.sub(r'([\\;,:"])', r"\\\1", s)
-    payload = "WIFI:T:%s;S:%s;%sH:%s;;" % ("WPA" if c["psk"] else "nopass", esc(c["ssid"]),
-                                           ("P:%s;" % esc(c["psk"])) if c["psk"] else "",
-                                           "true" if c["hidden"] else "false")
+    return "WIFI:T:%s;S:%s;%sH:%s;;" % ("WPA" if c["psk"] else "nopass", esc(c["ssid"]),
+                                        ("P:%s;" % esc(c["psk"])) if c["psk"] else "",
+                                        "true" if c["hidden"] else "false")
+
+
+def show_qr(app):
+    c = app.cfg
+    payload = wifi_qr_payload(c)
 
     def lines(a):
         if not which("qrencode"):
@@ -4254,18 +4290,32 @@ def main_menu(app):
     def build(a):
         n = len((a.stats.d or {}).get("clients") or [])
         return [
-            Item("Hotspot", lambda a: a.push(hotspot_menu(a)), value=lambda a: {"on": "AKTIF", "off": "mati", "error": "ERROR"}.get(a.hs.state, "...")),
-            Item("Klien", lambda a: a.push(clients_menu(a)), value=lambda a: "%d terhubung" % n),
-            Item("Inbox SMS", lambda a: a.push(sms_menu(a)), value=sms_value),
+            Section("Hotspot & klien"),
+            Item("Hotspot", lambda a: a.push(hotspot_menu(a)),
+                 value=lambda a: {"on": "AKTIF", "off": "mati", "error": "ERROR"}.get(a.hs.state, "..."),
+                 desc="Nyala/mati, sandi, kode QR WiFi"),
+            Item("Klien", lambda a: a.push(clients_menu(a)), value=lambda a: "%d terhubung" % n,
+                 desc="Perangkat terhubung: putuskan atau blokir"),
+            Item("Jaringan", lambda a: a.push(network_menu(a)),
+                 desc="Upstream WiFi/LTE, DNS, subnet, NAT"),
+            Section("Perangkat"),
+            Item("Inbox SMS", lambda a: a.push(sms_menu(a)), value=sms_value,
+                 desc="Baca dan hapus SMS di modem"),
             Item("USB installer (ISO)", lambda a: a.push(usb_menu(a)),
-                 value=lambda a: "AKTIF" if usb_status(a).get("active") else ""),
-            Item("Jaringan", lambda a: a.push(network_menu(a))),
-            Item("Pengaturan", lambda a: a.push(settings_menu(a))),
-            Item("Monitoring & layanan", lambda a: a.push(services_menu(a))),
-            Item("Log", lambda a: a.push(LogScreen())),
-            Item("Sistem", lambda a: a.push(system_menu(a))),
-            Item("Update POCO-TUI", lambda a: a.push(update_menu(a))),
-            Item("Bantuan / peta tombol", lambda a: a.push(TextView("Bantuan", HELP))),
+                 value=lambda a: "AKTIF" if usb_status(a).get("active") else "",
+                 desc="HP sebagai flashdisk/CD berisi ISO untuk PC"),
+            Item("Monitoring & layanan", lambda a: a.push(services_menu(a)),
+                 desc="LTE, GPS, webcam, dashboard web, Snort/Suricata"),
+            Section("Sistem"),
+            Item("Pengaturan", lambda a: a.push(settings_menu(a)),
+                 desc="WiFi/AP, tampilan, daya"),
+            Item("Update POCO-TUI", lambda a: a.push(update_menu(a)),
+                 desc="Cek dan pasang versi baru"),
+            Item("Sistem", lambda a: a.push(system_menu(a)),
+                 desc="Mode kiosk, otomasi baterai, reboot, keluar"),
+            Item("Log", lambda a: a.push(LogScreen()), desc="Catatan aktivitas dan error"),
+            Item("Bantuan / peta tombol", lambda a: a.push(TextView("Bantuan", HELP)),
+                 desc="Fungsi tombol VOL+/VOL-/POWER"),
         ]
     return MenuScreen("Menu Utama", build)
 
@@ -4646,6 +4696,15 @@ CONTROL_SETTINGS = {
 SECRET_SETTINGS = ("psk", "camera_password")
 
 
+def device_summary(app):
+    """Ringkasan dari data Stats TUI (sumber yang sama dengan layar HP)."""
+    d = app.stats.d or {}
+    bat = d.get("bat") or {}
+    return {"battery": bat.get("pct"), "charging": bool(d.get("charger")),
+            "upstream": app.hs.active_upstream or d.get("upif"),
+            "rate_down": d.get("down"), "rate_up": d.get("up")}
+
+
 def control_status(app):
     cfg = app.cfg
     config = {k: cfg[k] for k in CONTROL_SETTINGS if k not in SECRET_SETTINGS}
@@ -4657,6 +4716,7 @@ def control_status(app):
         "hotspot": {"state": app.hs.state, "error": app.hs.error, "ap": app.hs.ap,
                     "upstream": app.hs.active_upstream},
         "busy": app.busy,
+        "device": device_summary(app),
         "config": config,
         "blocked": list(cfg["blocked"]),
         "clients": [{k: c.get(k) for k in ("mac", "ip", "name", "sig", "t")}
@@ -4924,6 +4984,11 @@ def control_dispatch(app, request):
     cmd = request.get("cmd")
     if cmd == "usb":
         return control_usb(app, request)
+    if cmd == "wifi_join":
+        # Untuk QR "gabung WiFi" di mode kiosk (dashboard sudah login; socket hanya root).
+        c = app.cfg
+        return {"ok": True, "ssid": c["ssid"], "psk": c["psk"] or "", "hidden": c["hidden"],
+                "payload": wifi_qr_payload(c)}
     if cmd == "log":
         return control_log(app, request)
     if cmd == "lte":
@@ -5379,16 +5444,45 @@ class App:
         self.put(0, 0, " " * w, a)
         self.put(0, 0, left, a)
         if right:
-            self.put(0, max(len(left) + 1, w - len(right)), right, a)
+            self.put(0, max(len(left) + 1, w - len(right)), right[:max(0, w - len(left) - 1)], a)
 
     def tabbar(self, y, tabs, active):
         h, w = self.size()
         self.put(y, 0, " " * w, self.c["dim"])
-        x = 1
-        for i, t in enumerate(tabs):
-            lbl = " %s " % t
-            self.put(y, x, lbl, self.c["hl"] if i == active else self.c["dim"])
-            x += len(lbl) + 1
+        if sum(len(t) + 3 for t in tabs) + 1 <= w:
+            x = 1
+            for i, t in enumerate(tabs):
+                lbl = " %s " % t
+                self.put(y, x, lbl, self.c["hl"] if i == active else self.c["dim"])
+                x += len(lbl) + 1
+            return
+        # Layar sempit (portrait): tab aktif di tengah, tetangga bila muat, posisi i/n.
+        center = " %s " % tabs[active]
+        pos = " %d/%d" % (active + 1, len(tabs))
+        left = "< %s" % tabs[active - 1]
+        right = "%s >" % tabs[(active + 1) % len(tabs)]
+        x = max(1, (w - len(center)) // 2)
+        if x - len(left) - 1 >= 1:
+            self.put(y, x - len(left) - 1, left, self.c["dim"])
+        self.put(y, x, center, self.c["hl"])
+        if x + len(center) + len(pos) + 1 < w:
+            self.put(y, w - len(pos) - 1, pos, self.c["acc"])
+            if x + len(center) + 1 + len(right) < w - len(pos) - 1:
+                self.put(y, x + len(center) + 1, right, self.c["dim"])
+
+    def status_chips(self, chips):
+        """Header kanan: chip status berurutan prioritas; yang tidak muat dibuang dari belakang."""
+        h, w = self.size()
+        room = w - 14
+        text = ""
+        for chip in chips:
+            if not chip:
+                continue
+            candidate = (text + "  " + chip) if text else chip
+            if len(candidate) > room:
+                break
+            text = candidate
+        return text + " "
 
     def footer(self, hints):
         h, w = self.size()
@@ -5402,10 +5496,21 @@ class App:
             msg, kind, exp = self.toast_msg
             col = {"good": "good_b", "bad": "bad_b", "warn": "warn_b"}.get(kind, "acc_b")
             self.put(y, 1, msg[:w - 2], self.c[col])
-        # baris tombol
+        # baris tombol: label dipendekkan bertahap agar semua petunjuk muat di layar sempit
         self.put(h - 1, 0, " " * (w - 1), self.c["dim"])
+        short_keys = {"VOL+": "+", "VOL-": "-", "PWR": "P", "PWR tahan": "P~", "VOL+/-": "+/-"}
+        variants = [
+            hints,
+            [(k, lbl.split()[0]) for k, lbl in hints],
+            [(short_keys.get(k, k), lbl.split()[0]) for k, lbl in hints],
+        ]
+        chosen = variants[-1]
+        for variant in variants:
+            if sum(len(k) + len(lbl) + 3 for k, lbl in variant) <= w - 1:
+                chosen = variant
+                break
         x = 1
-        for k, lbl in hints:
+        for k, lbl in chosen:
             if x >= w - 2:
                 break
             self.put(h - 1, x, k, self.c["acc_b"])

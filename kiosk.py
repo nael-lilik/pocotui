@@ -464,8 +464,10 @@ def run_kiosk(fds):
         token = mint_token()
     except OSError as error:
         log("gagal membuat token login: %s" % error)
+    # Tampilan kiosk: halaman ringkas layar sentuh (tombol besar, QR WiFi), bukan dashboard desktop.
+    url += "?view=kiosk"
     if token:
-        url += "?auth=" + token
+        url += "&auth=" + token
     proc = launch(url)
     state = {}
     try:
