@@ -4126,6 +4126,112 @@ def settings_menu(app):
     ])
 
 
+# ----------------------------------------------------------------------------
+# USB installer disk (usb_installer.py)
+# ----------------------------------------------------------------------------
+USB_MODE_LABEL = {"disk": "USB disk (ISO hybrid, UEFI)", "cdrom": "CD-ROM"}
+
+
+def usb_module():
+    import usb_installer
+    return usb_installer
+
+
+def usb_status(app):
+    if app.demo:
+        return getattr(app, "_demo_usb", {"active": False})
+    try:
+        return usb_module().Gadget().status()
+    except OSError as error:
+        return {"active": False, "error": str(error)}
+
+
+def usb_attach(app, path, mode, then=None):
+    def fn():
+        if app.demo:
+            time.sleep(0.5)
+            app._demo_usb = {"active": True, "file": path, "mode": mode, "gadget": "demo"}
+            return app._demo_usb
+        return usb_module().Gadget().attach(path, mode)
+
+    def done(status):
+        app.log("USB installer aktif: %s (%s)" % (os.path.basename(status.get("file", "")), mode))
+        app.toast("USB installer aktif: colokkan HP ke PC", "good", 6)
+        if then:
+            then(status)
+    app.job("Memasang ISO ke USB", fn, then=done)
+
+
+def usb_detach(app, then=None):
+    def fn():
+        if app.demo:
+            app._demo_usb = {"active": False}
+            return app._demo_usb
+        return usb_module().Gadget().detach()
+
+    def done(status):
+        app.log("USB installer dilepas")
+        app.toast("USB installer dilepas", "good")
+        if then:
+            then(status)
+    app.job("Melepas USB installer", fn, then=done)
+
+
+def usb_images(app):
+    if app.demo:
+        return [{"path": "/var/lib/pocotui/iso/debian-12-amd64-netinst.iso", "name": "debian-12-amd64-netinst.iso",
+                 "size": 658505728, "mtime": 0},
+                {"path": "/var/lib/pocotui/iso/ubuntu-24.04-desktop-amd64.iso",
+                 "name": "ubuntu-24.04-desktop-amd64.iso", "size": 6114656256, "mtime": 0}]
+    return usb_module().list_images()
+
+
+def usb_menu(app):
+    def pick_image(a):
+        images = usb_images(a)
+        if not images:
+            a.push(TextView("USB installer", [
+                "", "  Belum ada file ISO.", "",
+                "  Salin file .iso ke salah satu folder:"] + [
+                "    " + d for d in (usb_module().ISO_DIRS_DEFAULT if not os.environ.get("ISO_DIR")
+                                     else [os.environ["ISO_DIR"]])] + [
+                "", "  mis. dari PC:  scp file.iso root@<IP-HP>:/var/lib/pocotui/iso/"]))
+            return
+        options = [("%s (%s)" % (i["name"], usb_module().human_size(i["size"])), i["path"]) for i in images]
+        a.push(chooser(a, "Pilih ISO", options, None, lambda path: pick_mode(a, path)))
+
+    def pick_mode(a, path):
+        a.push(chooser(a, "Tampil di PC sebagai", [
+            ("USB disk: ISO hybrid modern (Ubuntu, Fedora, Debian), UEFI", "disk"),
+            ("CD-ROM: ISO klasik / installer lama", "cdrom")], None,
+            lambda mode: usb_attach(a, path, mode, then=lambda _: a.pop_to_root_menu())))
+
+    def build(a):
+        status = usb_status(a)
+        items = [Item("Status", lambda a: None, value=lambda a: (
+            "AKTIF %s" % USB_MODE_LABEL.get(status.get("mode"), "") if status.get("active") else "mati"))]
+        if status.get("active"):
+            items.append(Item("ISO", lambda a: None, value=os.path.basename(status.get("file", ""))))
+            items.append(Item("Ganti ISO", pick_image))
+            items.append(Item("Lepas dari USB", lambda a: confirm(
+                a, "Lepas ISO? (pastikan PC tidak sedang membacanya)", lambda: usb_detach(a)), danger=True))
+        else:
+            items.append(Item("Pilih ISO & aktifkan", pick_image))
+        if status.get("error"):
+            items.append(Item("Error", lambda a: None, value=status["error"][:40]))
+        items.append(Item("Bantuan", lambda a: a.push(TextView("USB installer disk", [
+            "", "  HP tampil di PC sebagai flashdisk/CD berisi ISO.",
+            "  Colokkan kabel USB, lalu boot PC dari USB.", "",
+            "  USB disk: untuk ISO hybrid modern & UEFI.",
+            "  CD-ROM : untuk ISO klasik (El Torito).", "",
+            "  ISO hanya-baca; PC tidak bisa mengubahnya.",
+            "  Jaringan USB (SSH lewat kabel) putus sebentar",
+            "  saat ISO dipasang/dilepas.",
+            "  Folder ISO: /var/lib/pocotui/iso (ubah: ISO_DIR)"]))))
+        return items
+    return MenuScreen("USB installer (ISO)", build)
+
+
 def services_menu(app):
     return MenuScreen("Monitoring & layanan", lambda a: [
         Item("Snort", lambda a: a.push(snort_menu(a))),
@@ -4135,6 +4241,7 @@ def services_menu(app):
         Item("GPS", lambda a: a.push(gps_menu(a))),
         Item("Web dashboard", lambda a: a.push(dashboard_menu(a))),
         Item("Webcam / CCTV", lambda a: a.push(camera_menu(a))),
+        Item("USB installer (ISO)", lambda a: a.push(usb_menu(a))),
     ])
 
 
@@ -4150,6 +4257,8 @@ def main_menu(app):
             Item("Hotspot", lambda a: a.push(hotspot_menu(a)), value=lambda a: {"on": "AKTIF", "off": "mati", "error": "ERROR"}.get(a.hs.state, "...")),
             Item("Klien", lambda a: a.push(clients_menu(a)), value=lambda a: "%d terhubung" % n),
             Item("Inbox SMS", lambda a: a.push(sms_menu(a)), value=sms_value),
+            Item("USB installer (ISO)", lambda a: a.push(usb_menu(a)),
+                 value=lambda a: "AKTIF" if usb_status(a).get("active") else ""),
             Item("Jaringan", lambda a: a.push(network_menu(a))),
             Item("Pengaturan", lambda a: a.push(settings_menu(a))),
             Item("Monitoring & layanan", lambda a: a.push(services_menu(a))),
@@ -4781,8 +4890,40 @@ def control_power(app, action, confirm):
 CONTROL_BACKGROUND = {"log", "lte", "sms", "update_check", "update_info"}
 
 
+def control_usb(app, request):
+    action = request.get("action", "status")
+    if action == "status":
+        try:
+            images = usb_images(app)
+        except OSError as error:
+            images, error_text = [], str(error)
+        else:
+            error_text = None
+        return {"ok": True, "status": usb_status(app), "images": images, "error": error_text}
+    if app.busy:
+        return {"ok": False, "error": "sedang sibuk: %s" % app.busy}
+    if action == "attach":
+        path, mode = request.get("path"), request.get("mode")
+        if mode not in ("disk", "cdrom"):
+            return {"ok": False, "error": "mode tidak dikenal"}
+        if not app.demo:
+            try:
+                usb_module().validate_image(path)
+            except Exception as error:  # noqa
+                return {"ok": False, "error": str(error)}
+        usb_attach(app, path, mode)
+        app.log("dashboard web memasang ISO %s" % os.path.basename(str(path)))
+        return {"ok": True}
+    if action == "detach":
+        usb_detach(app)
+        return {"ok": True}
+    return {"ok": False, "error": "aksi USB tidak dikenal"}
+
+
 def control_dispatch(app, request):
     cmd = request.get("cmd")
+    if cmd == "usb":
+        return control_usb(app, request)
     if cmd == "log":
         return control_log(app, request)
     if cmd == "lte":

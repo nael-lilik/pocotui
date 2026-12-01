@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """POCO-TUI Telegram bot for status and read-only device checks."""
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.parse
 import urllib.request
 
 PROJECT_ENV_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
@@ -316,8 +318,149 @@ def hotspot_control_disabled():
     )
 
 
+# ---------------------------------------------------------------- unduh ISO
+# Bot API Telegram hanya mengizinkan bot mengunduh file kiriman <= 20 MB, jadi ISO tidak bisa dikirim
+# sebagai lampiran. Sebagai gantinya HP mengunduh langsung dari URL ke folder ISO (USB installer).
+ISO_DIR = os.environ.get("ISO_DIR", "").strip() or "/var/lib/pocotui/iso"
+ISO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,150}\.(iso|img)$")
+ISO_DOWNLOAD = {"thread": None, "stop": threading.Event(), "name": None, "done": 0, "total": 0}
+
+
+def notify(text):
+    tg("sendMessage", {"chat_id": CHAT_ID, "text": text[:4000]})
+
+
+def iso_name_from_url(url, override=None):
+    name = override or urllib.parse.unquote(urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1])
+    if not ISO_NAME_RE.match(name or ""):
+        raise ValueError("nama file harus berakhiran .iso/.img dan hanya huruf, angka, . _ + - "
+                         "(tambahkan nama: /iso <url> <nama.iso>)")
+    return name
+
+
+def human(size):
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return "%.1f %s" % (size, unit)
+        size /= 1024.0
+
+
+def iso_download(url, name, sha256=None):
+    target = os.path.join(ISO_DIR, name)
+    part = target + ".part"
+    ISO_DOWNLOAD.update(name=name, done=0, total=0)
+    try:
+        os.makedirs(ISO_DIR, exist_ok=True)
+        req = urllib.request.Request(url, headers={"User-Agent": "pocotui-iso/1.0"})
+        with urllib.request.urlopen(req, timeout=30) as response:
+            total = int(response.headers.get("Content-Length") or 0)
+            ISO_DOWNLOAD["total"] = total
+            free = shutil.disk_usage(ISO_DIR).free
+            if total and total > free - 200 * 1024 * 1024:
+                raise RuntimeError("ruang kosong tidak cukup: butuh %s, tersedia %s" % (human(total), human(free)))
+            notify("⬇️ Mengunduh %s%s" % (name, " (%s)" % human(total) if total else ""))
+            digest = hashlib.sha256()
+            last_report, last_pct = time.monotonic(), 0
+            with open(part, "wb") as out:
+                while True:
+                    if ISO_DOWNLOAD["stop"].is_set():
+                        raise RuntimeError("dibatalkan")
+                    chunk = response.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    digest.update(chunk)
+                    ISO_DOWNLOAD["done"] += len(chunk)
+                    pct = int(ISO_DOWNLOAD["done"] * 100 / total) if total else 0
+                    if time.monotonic() - last_report > 120 or (total and pct >= last_pct + 25):
+                        last_report, last_pct = time.monotonic(), pct
+                        notify("⏳ %s: %s%s" % (name, human(ISO_DOWNLOAD["done"]),
+                                                " (%d%%)" % pct if total else ""))
+        if total and ISO_DOWNLOAD["done"] != total:
+            raise RuntimeError("unduhan tidak lengkap (%s dari %s)" % (human(ISO_DOWNLOAD["done"]), human(total)))
+        if sha256 and digest.hexdigest() != sha256.lower():
+            raise RuntimeError("checksum SHA-256 tidak cocok; file dibuang")
+        os.replace(part, target)
+        os.chmod(target, 0o644)
+        notify("✅ %s selesai (%s)%s.\nPasang lewat TUI/dashboard: USB installer (ISO)."
+               % (name, human(ISO_DOWNLOAD["done"]), ", SHA-256 cocok" if sha256 else ""))
+    except Exception as error:
+        try:
+            os.unlink(part)
+        except OSError:
+            pass
+        notify("❌ Unduhan %s gagal: %s" % (name, error))
+    finally:
+        ISO_DOWNLOAD.update(thread=None, name=None)
+
+
+def iso_command(text):
+    parts = text.split()
+    sub = parts[1].lower() if len(parts) > 1 else "help"
+    if sub in ("help", "bantuan"):
+        return ("💿 ISO untuk USB installer\n"
+                "/iso <url> [nama.iso] [sha256]  unduh ke HP\n"
+                "/iso list      daftar ISO\n"
+                "/iso status    progres unduhan\n"
+                "/iso batal     batalkan unduhan\n"
+                "/iso hapus <nama.iso>\n"
+                "Lampiran Telegram dibatasi 20 MB, jadi kirim URL unduhan ISO.")
+    if sub == "list":
+        try:
+            names = sorted(n for n in os.listdir(ISO_DIR) if n.lower().endswith((".iso", ".img")))
+        except OSError:
+            names = []
+        if not names:
+            return "📭 Belum ada ISO di %s" % ISO_DIR
+        return "💿 ISO di %s:\n" % ISO_DIR + "\n".join(
+            "• %s (%s)" % (n, human(os.path.getsize(os.path.join(ISO_DIR, n)))) for n in names)
+    if sub == "status":
+        if not ISO_DOWNLOAD["thread"]:
+            return "Tidak ada unduhan berjalan."
+        total = ISO_DOWNLOAD["total"]
+        return "⏳ %s: %s%s" % (ISO_DOWNLOAD["name"], human(ISO_DOWNLOAD["done"]),
+                               " dari %s" % human(total) if total else "")
+    if sub in ("batal", "stop", "cancel"):
+        if not ISO_DOWNLOAD["thread"]:
+            return "Tidak ada unduhan berjalan."
+        ISO_DOWNLOAD["stop"].set()
+        return "Membatalkan unduhan %s..." % ISO_DOWNLOAD["name"]
+    if sub in ("hapus", "delete", "rm"):
+        name = parts[2] if len(parts) > 2 else ""
+        if not ISO_NAME_RE.match(name) or not os.path.isfile(os.path.join(ISO_DIR, name)):
+            return "ISO tidak ditemukan. Lihat /iso list"
+        os.unlink(os.path.join(ISO_DIR, name))
+        return "🗑 %s dihapus" % name
+    url = parts[1]
+    if not url.lower().startswith(("https://", "http://")):
+        return "Format: /iso <url> [nama.iso] [sha256]. Ketik /iso untuk bantuan."
+    if ISO_DOWNLOAD["thread"]:
+        return "Masih mengunduh %s. /iso status atau /iso batal" % ISO_DOWNLOAD["name"]
+    name, sha256 = None, None
+    for extra in parts[2:]:
+        if re.fullmatch(r"[0-9a-fA-F]{64}", extra):
+            sha256 = extra
+        else:
+            name = extra
+    try:
+        name = iso_name_from_url(url, name)
+    except ValueError as error:
+        return "❌ %s" % error
+    if os.path.exists(os.path.join(ISO_DIR, name)):
+        return "%s sudah ada. Hapus dulu: /iso hapus %s" % (name, name)
+    ISO_DOWNLOAD["stop"].clear()
+    thread = threading.Thread(target=iso_download, args=(url, name, sha256), daemon=True)
+    ISO_DOWNLOAD["thread"] = thread
+    thread.start()
+    return "Mulai mengunduh %s ke %s%s" % (name, ISO_DIR, " (diverifikasi SHA-256)" if sha256 else "") + \
+        ("\n⚠️ URL http:// tidak terenkripsi; sertakan SHA-256 untuk memastikan file utuh."
+         if url.lower().startswith("http://") and not sha256 else "")
+
+
 def handle(text):
     t = text.lower().strip()
+    if t == "/iso" or t.startswith("/iso "):
+        return iso_command(text.strip())
     if t in ("/status", "status"):
         return system_status()
     if t in ("/hotspot on", "hotspot on", "/hotspot off", "hotspot off",
@@ -361,7 +504,7 @@ def handle(text):
                 "/hotspot clients\n"
                 "/wifiscan\n/btscan\n/blescan\n"
                 "/containers\n/docker ps [-a] | images | stats --no-stream\n"
-                "/sms\n/lte\n/ask <q>\n/llm [on|off|auto]\n/help\n"
+                "/sms\n/lte\n/iso (unduh ISO untuk USB installer)\n/ask <q>\n/llm [on|off|auto]\n/help\n"
                 "Atau tanya bebas: baterai, suhu, internet, klien, LTE, IP, RAM.")
     # Pertanyaan umum dijawab lokal dulu; LLM hanya untuk yang tidak dikenali.
     # Dengan LLM aktif, hanya pertanyaan pendek yang dijawab lokal (lihat local_answer).

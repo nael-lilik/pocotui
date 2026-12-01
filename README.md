@@ -39,6 +39,7 @@ sentuh yang rusak atau tidak terbaca.
 | Dashboard web | Streamlit read-only, login + HTTPS untuk akses jaringan, **mode kiosk** layar penuh di HP |
 | Captive portal | Klien harus login/setuju dulu sebelum mendapat internet |
 | Modem | Inbox SMS di TUI (baca/hapus, penanda pesan baru), status LTE |
+| USB | HP sebagai flashdisk/CD-ROM berisi ISO (installer disk), ISO bisa diunduh lewat bot Telegram |
 | Monitoring | Snort/Suricata, GPS + peta jejak lokal, penyimpanan GPS ke Redis, webcam MJPEG |
 | Bot Telegram | Status perangkat baca-saja, jawab pertanyaan umum tanpa LLM, LLM opsional |
 | Pemeliharaan | Wizard `setup.sh`, `install.sh --update`, auto-update dari Git tiap jam |
@@ -247,6 +248,29 @@ tidak pernah diambil alih.
 - Auto-update ditunda selama kiosk tampil. Log: `/run/pocotui/kiosk.log` (termasuk daftar perangkat input
   dan mana yang terdeteksi sebagai layar sentuh).
 
+### USB installer disk (ISO)
+
+HP bisa menjadi **flashdisk/CD-ROM berisi file ISO** untuk boot installer OS di PC (seperti DriveDroid),
+memakai Linux USB gadget (`configfs`, fungsi `mass_storage`).
+
+1. Taruh file `.iso`/`.img` di `/var/lib/pocotui/iso` (atau `/root/iso`, `/home/*/iso`; ubah dengan
+   `ISO_DIR`), mis. `scp file.iso root@<IP-HP>:/var/lib/pocotui/iso/`, atau unduh lewat bot Telegram:
+   `/iso <url> [nama.iso] [sha256]`.
+2. Menu **USB installer (ISO)** (atau dashboard web > Pengaturan > USB installer) > pilih ISO dan mode:
+   - **USB disk**: untuk ISO "hybrid" modern (Ubuntu, Fedora, Debian, ...) dan boot UEFI. Disarankan.
+   - **CD-ROM** (`cdrom=1`): untuk ISO klasik/installer lama.
+3. Colokkan HP ke PC lalu boot dari USB. ISO selalu hanya-baca. Ganti ISO dengan mode yang sama tanpa
+   memutus USB; **Lepas dari USB** untuk mengakhiri.
+
+Bila sudah ada gadget USB aktif (mis. jaringan USB postmarketOS untuk SSH lewat kabel), fungsi
+`mass_storage` ditambahkan ke gadget itu; jaringan USB terputus sebentar saat ISO dipasang/dilepas. Bila
+belum ada, POCO-TUI membuat gadget sendiri. Butuh kernel dengan `libcomposite` dan `usb_f_mass_storage`.
+
+**Unduh ISO lewat Telegram**: lampiran Telegram untuk bot dibatasi 20 MB, jadi kirim URL: `/iso <url>`
+(opsional nama file dan SHA-256 untuk verifikasi). Perintah lain: `/iso list`, `/iso status`, `/iso batal`,
+`/iso hapus <nama.iso>`. Unduhan disimpan sebagai `.part` dan baru dipindahkan bila lengkap (dan
+checksum cocok); ruang kosong diperiksa sebelum mulai.
+
 ### Captive portal
 
 Pengaturan > Hotspot / WiFi > **Captive portal** membuat klien harus login dulu sebelum mendapat internet.
@@ -272,6 +296,7 @@ atur `TELEGRAM_ALLOWED_USER_ID`.
 | `/lte`, `/sms` | Status modem, daftar SMS |
 | `/wifiscan`, `/btscan`, `/blescan` | Pindai WiFi / Bluetooth |
 | `/containers`, `/docker ps [-a] \| images \| stats --no-stream` | Container (baca-saja) |
+| `/iso <url> [nama.iso] [sha256]` | Unduh ISO ke HP untuk USB installer; `/iso list`, `status`, `batal`, `hapus` |
 | `/ask <pertanyaan>` | Tanya (lokal dulu bila LLM mati) |
 | `/llm [on\|off\|auto]` | Lihat/ubah mode LLM sampai bot dimulai ulang |
 
