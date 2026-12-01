@@ -579,14 +579,102 @@ def self_check():
         time.sleep(60)
 
 
-def respond(text):
+# ------------------------------------------------------------------ inline keyboard
+# callback_data (maks 64 byte): "c:<perintah>" menjalankan perintah teks yang sama, "m:<menu>" berpindah menu.
+MENUS = {
+    "main": ("⚡ POCO-TUI — pilih menu:", [
+        [("📊 Status", "c:/status"), ("👥 Klien", "c:/hotspot clients")],
+        [("📶 LTE", "c:/lte"), ("✉️ SMS", "c:/sms")],
+        [("💿 ISO", "m:iso"), ("⌨️ Keyboard & mouse", "m:kbd")],
+        [("📡 Scan WiFi", "c:/wifiscan"), ("🐳 Container", "c:/containers")],
+        [("🧠 LLM", "m:llm"), ("❓ Bantuan", "c:/help")],
+    ]),
+    "iso": ("💿 ISO untuk USB installer.\nUnduh: kirim /iso <url> [nama.iso] [sha256]", [
+        [("📃 Daftar ISO", "c:/iso list"), ("⏳ Status unduhan", "c:/iso status")],
+        [("✖️ Batalkan unduhan", "c:/iso batal")],
+        [("« Menu", "m:main")],
+    ]),
+    "kbd": ("⌨️ Keyboard & mouse USB (aktifkan dulu dari TUI/dashboard).\nKetik teks: /type <teks>", [
+        [("Esc", "c:/key esc"), ("Tab", "c:/key tab"), ("Enter ⏎", "c:/key enter")],
+        [("⬅️", "c:/key left"), ("⬆️", "c:/key up"), ("⬇️", "c:/key down"), ("➡️", "c:/key right")],
+        [("Ctrl+Alt+Del", "c:/key ctrl+alt+del"), ("Alt+Tab", "c:/key alt+tab"), ("Win", "c:/key win")],
+        [("F2", "c:/key f2"), ("F8", "c:/key f8"), ("F10", "c:/key f10"), ("F12", "c:/key f12"),
+         ("Del", "c:/key delete")],
+        [("🖱 ⬅️", "c:/mouse -80 0"), ("🖱 ⬆️", "c:/mouse 0 -80"), ("🖱 ⬇️", "c:/mouse 0 80"),
+         ("🖱 ➡️", "c:/mouse 80 0")],
+        [("Klik", "c:/mouse click"), ("Klik kanan", "c:/mouse click right"),
+         ("Klik ganda", "c:/mouse click double")],
+        [("« Menu", "m:main")],
+    ]),
+    "llm": ("🧠 Mode LLM bot", [
+        [("Status", "c:/llm"), ("Auto", "c:/llm auto")],
+        [("Nyala", "c:/llm on"), ("Mati", "c:/llm off")],
+        [("« Menu", "m:main")],
+    ]),
+}
+# Hasil perintah ini cukup ditampilkan sebagai notifikasi singkat (tanpa pesan baru di chat).
+QUIET_PREFIXES = ("/key", "/mouse", "/llm")
+BOT_COMMANDS = [
+    ("menu", "Menu tombol"), ("status", "Status perangkat"), ("hotspot", "Klien hotspot: /hotspot clients"),
+    ("lte", "Status modem LTE"), ("sms", "SMS terbaru"), ("iso", "Unduh/daftar ISO"),
+    ("type", "Ketik teks ke PC (keyboard USB)"), ("key", "Tekan tombol di PC"),
+    ("mouse", "Gerak/klik mouse di PC"), ("help", "Bantuan"),
+]
+
+
+def keyboard_markup(menu):
+    return {"inline_keyboard": [[{"text": label, "callback_data": data} for label, data in row]
+                                for row in MENUS[menu][1]]}
+
+
+def send_menu(menu="main"):
+    tg("sendMessage", {"chat_id": CHAT_ID, "text": MENUS[menu][0], "reply_markup": keyboard_markup(menu)})
+
+
+def handle_callback(query):
+    """Tombol inline ditekan: otorisasi sama dengan pesan teks (chat + pengirim)."""
+    message = query.get("message") or {}
+    if not is_authorized_message({"chat": message.get("chat", {}), "from": query.get("from", {})}):
+        tg("answerCallbackQuery", {"callback_query_id": query.get("id"), "text": "Tidak diizinkan"})
+        return
+    data = query.get("data") or ""
+    if data.startswith("m:") and data[2:] in MENUS:
+        menu = data[2:]
+        tg("answerCallbackQuery", {"callback_query_id": query["id"]})
+        tg("editMessageText", {"chat_id": message["chat"]["id"], "message_id": message["message_id"],
+                               "text": MENUS[menu][0], "reply_markup": keyboard_markup(menu)})
+        return
+    if not data.startswith("c:"):
+        tg("answerCallbackQuery", {"callback_query_id": query.get("id"), "text": "Tombol tidak dikenal"})
+        return
+    command = data[2:]
+    # Hanya perintah yang memang ada di tombol menu (data callback tidak dipercaya begitu saja).
+    allowed = {d[2:] for _t, rows in MENUS.values() for row in rows for _l, d in row if d.startswith("c:")}
+    if command not in allowed:
+        tg("answerCallbackQuery", {"callback_query_id": query.get("id"), "text": "Tombol tidak dikenal"})
+        return
+    if command.startswith(QUIET_PREFIXES):
+        try:
+            reply = handle(command)
+        except Exception as error:
+            reply = "Error: %s" % error
+        tg("answerCallbackQuery", {"callback_query_id": query["id"], "text": (reply or "OK")[:190]})
+        return
+    tg("answerCallbackQuery", {"callback_query_id": query["id"], "text": "⏳"})
+    respond(command, menu_button=True)
+
+
+def respond(text, menu_button=False):
     try:
         reply = handle(text)
     except Exception as error:
         reply = "Error: %s" % error
     if not isinstance(reply, str) or not reply.strip():
         reply = "(tidak ada jawaban)"
-    tg("sendMessage", {"chat_id": CHAT_ID, "text": reply[:4000]})
+    payload = {"chat_id": CHAT_ID, "text": reply[:4000]}
+    if menu_button:
+        payload["reply_markup"] = {"inline_keyboard": [[{"text": "☰ Menu", "callback_data": "m:main"}]]}
+    tg("sendMessage", payload)
 
 
 def main():
@@ -596,18 +684,26 @@ def main():
     missing = [key for key, value in (("TELEGRAM_BOT_TOKEN", TOKEN), ("TELEGRAM_CHAT_ID", CHAT_ID)) if not value]
     if missing:
         raise SystemExit("Missing required .env setting(s): %s" % ", ".join(missing))
-    tg("sendMessage", {"chat_id": CHAT_ID, "text": f"{NEON} POCO-TUI bot online {NEON}"})
+    tg("setMyCommands", {"commands": [{"command": c, "description": d} for c, d in BOT_COMMANDS]})
+    tg("sendMessage", {"chat_id": CHAT_ID, "text": f"{NEON} POCO-TUI bot online {NEON}",
+                       "reply_markup": keyboard_markup("main")})
     threading.Thread(target=self_check, daemon=True).start()
     while True:
         res = tg("getUpdates", {"offset": OFFSET, "timeout": 25})
         if res.get("ok"):
             for u in res.get("result", []):
                 OFFSET = u["update_id"] + 1
+                if u.get("callback_query"):
+                    threading.Thread(target=handle_callback, args=(u["callback_query"],), daemon=True).start()
+                    continue
                 msg = u.get("message", {})
                 if not is_authorized_message(msg):
                     continue
                 text = msg.get("text", "")
                 if not text:
+                    continue
+                if text.strip().lower().split("@")[0] in ("/menu", "/start", "menu"):
+                    threading.Thread(target=send_menu, daemon=True).start()
                     continue
                 # Diproses di thread terpisah agar perintah lambat (/btscan) tidak memblokir polling.
                 threading.Thread(target=respond, args=(text,), daemon=True).start()

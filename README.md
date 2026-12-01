@@ -312,8 +312,15 @@ Isi `TELEGRAM_BOT_TOKEN` dan `TELEGRAM_CHAT_ID`, lalu jalankan `sudo telegram-bo
 `python3 telegram_bot.py` dari source). Bot hanya menerima perintah dari chat pribadi pemilik; untuk grup,
 atur `TELEGRAM_ALLOWED_USER_ID`.
 
+**Menu tombol (inline keyboard)**: kirim `/menu` (atau `/start`) untuk menu bertombol: Status, Klien, LTE, SMS,
+ISO, Keyboard & mouse (Esc/Tab/Enter, panah, Ctrl+Alt+Del, F2/F8/F10/F12, gerak & klik mouse), Scan WiFi,
+Container, mode LLM, dan Bantuan. Tombol keyboard/mouse dan LLM membalas dengan notifikasi singkat agar chat
+tidak penuh; hasil lain dikirim sebagai pesan dengan tombol **☰ Menu**. Tombol hanya menjalankan perintah yang
+ada di menu, dengan pemeriksaan izin yang sama seperti pesan teks. Daftar perintah juga muncul di menu "/" Telegram.
+
 | Perintah | Fungsi |
 |---|---|
+| `/menu` | Menu tombol |
 | `/status` | Baterai, suhu, load, RAM, IP, internet |
 | `/hotspot clients` | Klien yang terhubung |
 | `/lte`, `/sms` | Status modem, daftar SMS |
