@@ -69,7 +69,7 @@ def pids_matching(pattern):
                 cmdline = f.read().replace(b"\0", b" ").decode("utf-8", "replace")
         except OSError:
             continue
-        if pattern in cmdline and "watchdog.py" not in cmdline:
+        if pattern in cmdline and "pocotui_watchdog.py" not in cmdline:
             found.append(int(entry))
     return found
 

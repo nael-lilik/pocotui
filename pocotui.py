@@ -70,6 +70,7 @@ import multiguna as mg  # noqa: E402  (butuh .env sudah dimuat)
 import pkgmgr  # noqa: E402
 import smsutil  # noqa: E402
 import devicecare  # noqa: E402
+import audioctl  # noqa: E402
 APN = os.environ.get("APN", "")
 GPS_ENABLED_VALUE = os.environ.get("GPS_ENABLED", "1").strip().lower()
 if GPS_ENABLED_VALUE not in ("1", "true", "yes", "on", "0", "false", "no", "off"):
@@ -4210,7 +4211,10 @@ DEPENDENCIES = {
     "dashboard": {"label": "web dashboard (Streamlit)", "size": "puluhan MB",
                   "cmds": [["streamlit"]], "apk": ["py3-pip"], "apt": ["python3-pip"],
                   "pip": ["streamlit"]},
-    "camera": {"label": "webcam", "cmds": [["ffmpeg"]], "apk": ["ffmpeg"], "apt": ["ffmpeg"]},
+    "camera": {"label": "webcam", "cmds": [["ffmpeg"], ["gst-launch-1.0"]],
+               "apk": ["ffmpeg", "gstreamer-tools", "gst-plugins-base", "gst-plugins-good", "libcamera-gstreamer"],
+               "apt": ["ffmpeg", "gstreamer1.0-tools", "gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good",
+                       "gstreamer1.0-libcamera"]},
     "qr": {"label": "kode QR", "cmds": [["qrencode"]], "apk": ["libqrencode-tools"], "apt": ["qrencode"]},
     "snort": {"label": "Snort", "cmds": [["snort"]], "apk": ["snort"], "apt": ["snort"]},
     "suricata": {"label": "Suricata", "cmds": [["suricata"]], "apk": ["suricata"], "apt": ["suricata"]},
@@ -5408,7 +5412,38 @@ def display_menu(app):
         a.pop()
         a.blank_screen()
 
+    def audio_value(a):
+        st = getattr(a, "_audio_status", None)
+        if not st:
+            return "..."
+        if not st.get("ok"):
+            return "tidak ada"
+        return "BISU" if st.get("muted") else "%s%%" % st.get("volume")
+
+    def refresh_audio(a):
+        def run():
+            a._audio_status = audioctl.status() if not a.demo else {"ok": True, "volume": 60, "muted": False,
+                                                                     "backend": "demo"}
+        threading.Thread(target=run, daemon=True).start()
+
+    def pick_volume(a):
+        def apply(value):
+            def fn():
+                if a.demo:
+                    return {"ok": True, "volume": value if value >= 0 else 60, "muted": value < 0}
+                return audioctl.set_volume(mute=True) if value < 0 else audioctl.set_volume(value)
+
+            def done(st):
+                a._audio_status = st
+                if not st.get("ok"):
+                    a.toast(st.get("error", "gagal"), "bad", 6)
+            a.job("Mengatur volume", fn, then=done)
+        a.push(chooser(a, "Volume", [("Bisu", -1)] + [("%d%%" % v, v) for v in range(0, 101, 10)],
+                       None, apply))
+
+    refresh_audio(app)
     return MenuScreen("Tampilan & Daya", lambda a: [
+        Item("Volume", pick_volume, value=audio_value, desc="Speaker/headset (PipeWire/PulseAudio/ALSA)"),
         Item("Kecerahan", pick_br, value=lambda a: "%d%%" % a.cfg["brightness"]),
         Item("Layar mati otomatis", pick_to, value=lambda a: "off" if not a.cfg["screen_timeout"] else "%ds" % a.cfg["screen_timeout"]),
         Item("Profil CPU", choose_cpu_profile, value=lambda a: a.cfg["cpu_profile"].upper()),
@@ -5872,7 +5907,7 @@ def control_power(app, action, confirm):
 
 
 # Dijalankan di thread koneksi (bukan thread utama) karena bisa lambat: mmcli, git fetch.
-CONTROL_BACKGROUND = {"log", "lte", "sms", "update_check", "update_info", "hid", "mg", "pkg"}
+CONTROL_BACKGROUND = {"log", "lte", "sms", "update_check", "update_info", "hid", "mg", "pkg", "audio"}
 
 
 def control_usb(app, request):
@@ -5941,6 +5976,21 @@ def control_hid(app, request):
 
 def control_dispatch(app, request):
     cmd = request.get("cmd")
+    if cmd == "audio":
+        if app.demo:
+            st = getattr(app, "_demo_audio", {"ok": True, "volume": 60, "muted": False, "backend": "demo"})
+            if request.get("volume") is not None:
+                st = dict(st, volume=max(0, min(100, int(request["volume"]))), muted=False)
+            if request.get("mute") is not None:
+                st = dict(st, muted=bool(request["mute"]))
+            app._demo_audio = st
+            return st
+        try:
+            if request.get("volume") is None and request.get("delta") is None and request.get("mute") is None:
+                return audioctl.status()
+            return audioctl.set_volume(request.get("volume"), request.get("delta"), request.get("mute"))
+        except (TypeError, ValueError) as error:
+            return {"ok": False, "error": str(error)}
     if cmd == "ping":                  # watchdog: dijawab thread utama = TUI tidak hang
         return {"ok": True, "busy": app.busy}
     if cmd == "mg":
