@@ -487,7 +487,140 @@ def action(request, success):
 
 
 SETTINGS_SECTIONS = ["WiFi", "Jaringan", "Klien", "SMS & LTE", "Sistem & daya", "Webcam", "USB installer",
-                     "Keyboard & mouse", "Update", "Log"]
+                     "Keyboard & mouse", "Multi-guna", "Update", "Log"]
+
+
+def mg_bytes(n):
+    n = float(n or 0)
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return "%d %s" % (n, unit) if unit == "B" else "%.1f %s" % (n, unit)
+        n /= 1024.0
+
+
+def mg_limit_label(kbit):
+    return "tanpa batas" if not kbit else ("%g Mbps" % (kbit / 1024.0) if kbit >= 1024 else "%d kbps" % kbit)
+
+
+def render_mg_tab(busy, status):
+    """Smart router, server & NAS, monitoring & akses jarak jauh."""
+    info = control({"cmd": "mg", "action": "status"}, timeout=40)
+    if not info.get("ok"):
+        st.warning(info.get("error", "Gagal membaca status multi-guna"))
+        return
+    cfg = status["config"]
+
+    st.markdown("#### 🛡️ Smart router")
+    ad = info["adblock"]
+    c1, c2 = st.columns([3, 2])
+    enable = c1.toggle("Blokir iklan & pelacak (DNS, semua klien hotspot)", ad["enabled"], disabled=busy)
+    if enable != ad["enabled"]:
+        action({"cmd": "mg", "action": "adblock", "enable": enable},
+               "Blokir iklan %s (hotspot dimulai ulang)." % ("aktif" if enable else "mati"))
+    if c2.button("Perbarui daftar blokir", disabled=busy, use_container_width=True):
+        action({"cmd": "mg", "action": "adblock_update"}, "Daftar blokir sedang diunduh.")
+    st.caption("%d domain diblokir%s" % (ad["domains"], " · diperbarui %s" % time.strftime(
+        "%d %b %H:%M", time.localtime(ad["updated"])) if ad.get("updated") else ""))
+
+    st.markdown("**Batas kecepatan per klien** (unduh & unggah)")
+    clients = [c for c in status.get("clients") or [] if c.get("mac")]
+    limits, choices = info["limits"], info["limit_choices"]
+    if not clients and not limits:
+        st.caption("Belum ada klien terhubung.")
+    known = set()
+    for client in clients:
+        mac = client["mac"].lower()
+        known.add(mac)
+        current = limits.get(mac, 0)
+        c1, c2 = st.columns([3, 2])
+        c1.markdown("%s  \n`%s` %s" % (client.get("name") or "(tanpa nama)", mac, client.get("ip") or ""))
+        pick = c2.selectbox("Batas", choices, index=choices.index(current) if current in choices else 0,
+                            format_func=mg_limit_label, key="lim-" + mac, label_visibility="collapsed")
+        if pick != current:
+            action({"cmd": "mg", "action": "limit", "mac": mac, "kbit": pick}, "Batas kecepatan disimpan.")
+    for mac, kbit in sorted(limits.items()):
+        if mac not in known:
+            c1, c2 = st.columns([3, 2])
+            c1.markdown("`%s` (tidak terhubung) · %s" % (mac, mg_limit_label(kbit)))
+            if c2.button("Hapus batas", key="unlim-" + mac, use_container_width=True):
+                action({"cmd": "mg", "action": "limit", "mac": mac, "kbit": 0}, "Batas dihapus.")
+
+    st.markdown("#### 🗄️ Server & NAS")
+    if info.get("apps_error"):
+        st.warning("Container: %s" % info["apps_error"])
+    for item in info["apps"]:
+        state = item["state"]
+        badge = {"running": "🟢 berjalan", "stopped": "⚪ berhenti", "none": "· belum dipasang"}[state]
+        with st.container(border=True):
+            c1, c2 = st.columns([3, 2])
+            c1.markdown("**%s** — %s  \n%s" % (item["name"], badge, item["desc"]))
+            if state == "running":
+                c1.markdown("Buka: `%s`" % item["url"])
+            if item.get("note"):
+                c1.caption(item["note"])
+            key = item["key"]
+            if state == "none":
+                if c2.button("Pasang", key="app-i-" + key, type="primary", disabled=busy, use_container_width=True):
+                    action({"cmd": "mg", "action": "app", "key": key, "op": "install"},
+                           "Memasang %s (unduh image bisa beberapa menit)." % item["name"])
+            else:
+                op = "stop" if state == "running" else "start"
+                if c2.button("Hentikan" if op == "stop" else "Jalankan", key="app-s-" + key, disabled=busy,
+                             use_container_width=True):
+                    action({"cmd": "mg", "action": "app", "key": key, "op": op}, "Perintah dikirim.")
+                if c2.button("Hapus app (data tetap)", key="app-r-" + key, disabled=busy, use_container_width=True):
+                    action({"cmd": "mg", "action": "app", "key": key, "op": "remove"}, "App dihapus; data tetap.")
+    st.caption("Folder bersama untuk file share, Samba, Syncthing, dan media: /var/lib/pocotui/share")
+
+    st.markdown("#### 📊 Pemakaian data & notifikasi")
+    usage = info["usage"]
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Hari ini", mg_bytes(sum(usage["today"])), "↓%s ↑%s" % tuple(mg_bytes(v) for v in usage["today"]),
+              delta_color="off")
+    month = sum(usage["month"])
+    quota = info["quota_gb"]
+    c2.metric("Bulan ini", mg_bytes(month), "%d%% dari %d GB" % (month * 100 // (quota * 1024 ** 3), quota)
+              if quota else "tanpa kuota", delta_color="off")
+    if usage["days"]:
+        import pandas as pd
+        frame = pd.DataFrame([{"Tanggal": d[5:], "Unduh (MB)": rx / 1048576, "Unggah (MB)": tx / 1048576}
+                              for d, rx, tx in usage["days"]]).set_index("Tanggal")
+        st.bar_chart(frame, stack=True, height=220)
+    quotas = status["options"].get("quota") or [0, 5, 10, 20, 30, 50, 100, 200]
+    c1, c2 = st.columns(2)
+    q = c1.selectbox("Kuota bulanan", quotas, index=quotas.index(quota) if quota in quotas else 0,
+                     format_func=lambda v: "tanpa kuota" if not v else "%d GB" % v)
+    if q != quota:
+        action({"cmd": "set", "values": {"data_quota_gb": q}}, "Kuota disimpan.")
+    notify = c2.toggle("Notifikasi Telegram (baterai, error, perangkat baru, kuota, update)", info["notify"])
+    if notify != info["notify"]:
+        action({"cmd": "set", "values": {"notify_telegram": notify}}, "Disimpan.")
+
+    st.markdown("#### 🌐 Akses jarak jauh (Tailscale)")
+    ts = info["tailscale"]
+    if not ts.get("installed"):
+        st.info("Tailscale belum terpasang. Di perangkat: `apk add tailscale && rc-update add tailscale && "
+                "rc-service tailscale start`. Bekerja walau LTE di belakang CGNAT (tanpa port forward).")
+        return
+    if ts.get("running"):
+        st.success("Terhubung sebagai **%s** · IP `%s`" % (ts.get("name") or "-", ts.get("ip") or "-"))
+        c1, c2 = st.columns(2)
+        if c1.button("Jadikan exit node", disabled=ts.get("exit_node"), use_container_width=True):
+            show_result(control({"cmd": "mg", "action": "tailscale_up", "exit_node": True}, timeout=40),
+                        "Exit node diiklankan; setujui di admin console Tailscale.")
+            st.rerun()
+        if c2.button("Putuskan Tailscale", use_container_width=True):
+            action({"cmd": "mg", "action": "tailscale_down"}, "Tailscale diputus.")
+    else:
+        if st.button("Hubungkan Tailscale", type="primary"):
+            result = control({"cmd": "mg", "action": "tailscale_up"}, timeout=40)
+            st.session_state["ts_result"] = result
+        result = st.session_state.get("ts_result")
+        if result:
+            if result.get("auth_url"):
+                st.info("Login di: %s" % result["auth_url"])
+            elif not result.get("ok"):
+                st.error(result.get("error", "gagal"))
 
 
 def render_settings():
@@ -689,6 +822,9 @@ def render_settings():
     if section == "Log":
         render_log_tab()
 
+    if section == "Multi-guna":
+        render_mg_tab(busy, status)
+
 
 def render_modem_tab():
     lte = control({"cmd": "lte"})
@@ -744,6 +880,13 @@ def render_update_tab(busy):
         st.warning(info.get("error", "Gagal membaca info update"))
         return
     st.metric("Versi terpasang", info["version"])
+    status = control({"cmd": "status"})
+    cfg = status.get("config") or {}
+    if status.get("ok") and "auto_update" in cfg:
+        auto = st.toggle("Update otomatis berkala (cek tiap jam, pasang, lalu program dimulai ulang)",
+                         cfg["auto_update"])
+        if auto != cfg["auto_update"]:
+            action({"cmd": "set", "values": {"auto_update": auto}}, "Pengaturan update otomatis disimpan.")
     if not info["installed"]:
         st.info("Auto-update belum dipasang. Di perangkat, dari folder clone Git: "
                 "`sudo ./install.sh --auto-update`.")
@@ -1100,8 +1243,19 @@ KIOSK_CSS = """
   .k-client span { color: #91a8ba; }
   .k-qr { background: #ffffff; border-radius: 14px; padding: 12px; display: inline-block; }
   .k-qr svg { width: 220px; height: 220px; display: block; }
-  [data-testid="stButton"] button { min-height: 3.6rem; border-radius: 14px; }
-  [data-testid="stButton"] button p { font-size: 1.2rem; font-weight: 600; }
+  [data-testid="stButton"] button, [data-testid="stFormSubmitButton"] button {
+      min-height: 3.6rem; border-radius: 14px; }
+  [data-testid="stButton"] button p, [data-testid="stFormSubmitButton"] button p {
+      font-size: 1.2rem; font-weight: 600; }
+  /* Navigasi kiosk: tombol tab besar untuk jari */
+  div[data-testid="stRadio"] > div[role="radiogroup"] { gap: 6px; flex-wrap: wrap; }
+  label[data-testid="stRadioOption"] { background: #0c1926; border: 1px solid #1d3448; border-radius: 12px;
+      padding: 10px 14px; min-height: 3rem; margin: 0; align-items: center; }
+  label[data-testid="stRadioOption"][data-selected="true"] { background: #12324a; border-color: #3b82c4; }
+  label[data-testid="stRadioOption"] p { font-size: 1.05rem; font-weight: 600; color: #e6f0f7; }
+  label[data-testid="stRadioOption"] > div > div:first-child { display: none; }   /* sembunyikan bulatan radio */
+  [data-testid="stWidgetLabel"] p, [data-testid="stCheckbox"] label p { color: #c9d8e4; font-size: 1.05rem; }
+  input, textarea { font-size: 1.15rem !important; }
 </style>
 """
 
@@ -1182,9 +1336,155 @@ def render_kiosk_live():
             for c in clients[:8]), unsafe_allow_html=True)
 
 
-def render_kiosk():
-    st.markdown(KIOSK_CSS, unsafe_allow_html=True)
-    render_kiosk_live()
+KIOSK_PAGES = ["🏠 Beranda", "📶 WiFi", "👥 Klien", "🔆 Layar & daya", "🔌 USB"]
+
+
+def kiosk_flash():
+    flashed = st.session_state.pop("settings_flash", None)
+    if flashed:
+        getattr(st, flashed[0])(flashed[1])
+
+
+def kiosk_set(values, success):
+    """Simpan pengaturan lalu render ulang (pesan tampil di halaman yang sama)."""
+    show_result(control({"cmd": "set", "values": values}), success)
+    st.rerun()
+
+
+def kiosk_restart_hint(status, busy):
+    if st.session_state.get("restart_needed") and status["hotspot"]["state"] == "on":
+        st.warning("Perubahan berlaku setelah hotspot dimulai ulang.")
+        if st.button("↻  Terapkan sekarang", type="primary", disabled=busy, key="k-apply",
+                     use_container_width=True):
+            action({"cmd": "hotspot", "action": "restart"}, "Hotspot dimulai ulang dengan pengaturan baru.")
+
+
+def render_kiosk_wifi(status, busy):
+    cfg, opt = status["config"], status["options"]
+    st.markdown('<div class="k-section">Jaringan WiFi</div>', unsafe_allow_html=True)
+    with st.form("k-wifi"):
+        ssid = st.text_input("Nama WiFi (SSID)", cfg["ssid"], max_chars=32)
+        # Kiosk: sandi diketik dengan keyboard virtual, jadi ditampilkan agar salah ketik terlihat.
+        psk = st.text_input("Kata sandi baru (kosongkan = tidak diubah)", max_chars=63)
+        open_wifi = st.toggle("WiFi terbuka (tanpa kata sandi)", value=not cfg["psk_set"])
+        band = st.radio("Band", ["2.4", "5"], index=["2.4", "5"].index(cfg["band"]), horizontal=True,
+                        format_func=lambda b: "%s GHz" % b)
+        max_clients = st.radio("Maks. klien", opt["max_clients"], horizontal=True,
+                               index=opt["max_clients"].index(cfg["max_clients"])
+                               if cfg["max_clients"] in opt["max_clients"] else 0)
+        hidden = st.toggle("Sembunyikan SSID", cfg["hidden"])
+        captive = st.toggle("Captive portal (klien login dulu)", cfg["captive_portal"])
+        if st.form_submit_button("Simpan WiFi", type="primary", use_container_width=True):
+            values = {"ssid": ssid.strip(), "band": band, "max_clients": max_clients,
+                      "hidden": hidden, "captive_portal": captive}
+            if open_wifi and psk:
+                flash("error", "Matikan \"WiFi terbuka\" untuk memakai kata sandi baru.")
+                st.rerun()
+            if open_wifi and cfg["psk_set"]:
+                values["psk"] = ""
+            elif psk:
+                values["psk"] = psk
+            elif not open_wifi and not cfg["psk_set"]:
+                flash("error", "Isi kata sandi baru untuk menutup WiFi terbuka.")
+                st.rerun()
+            changed = {k: v for k, v in values.items() if cfg.get(k) != v}
+            if not changed:
+                flash("info", "Tidak ada perubahan.")
+                st.rerun()
+            kiosk_set(changed, "WiFi disimpan.")
+    hs = status["hotspot"]["state"]
+    c1, c2 = st.columns(2)
+    if c1.button("↻  Restart hotspot", disabled=busy or hs != "on", key="k-restart", use_container_width=True):
+        action({"cmd": "hotspot", "action": "restart"}, "Hotspot dimulai ulang.")
+    if hs == "on":
+        if c2.button("⏻  Matikan", disabled=busy, key="k-off2", use_container_width=True):
+            action({"cmd": "hotspot", "action": "stop"}, "Hotspot dimatikan.")
+    elif c2.button("⏻  Nyalakan", type="primary", disabled=busy, key="k-on2", use_container_width=True):
+        action({"cmd": "hotspot", "action": "start"}, "Hotspot dinyalakan.")
+
+
+def render_kiosk_clients(status, busy):
+    import html
+    clients = status.get("clients") or []
+    st.markdown('<div class="k-section">Perangkat terhubung (%d)</div>' % len(clients), unsafe_allow_html=True)
+    if not clients:
+        st.caption("Belum ada perangkat.")
+    for client in clients:
+        mac = client.get("mac") or ""
+        st.markdown('<div class="k-client">%s<span>%s%s</span></div>' % (
+            html.escape(client.get("name") or "(tanpa nama)"), html.escape(client.get("ip") or mac),
+            html.escape(" · %s dBm" % client["sig"]) if client.get("sig") is not None else ""),
+            unsafe_allow_html=True)
+        c1, c2 = st.columns(2)
+        if c1.button("Putuskan", key="k-kick-" + mac, disabled=busy, use_container_width=True):
+            action({"cmd": "client", "mac": mac, "action": "kick"}, "Klien diputuskan.")
+        if c2.button("Blokir", key="k-block-" + mac, disabled=busy, use_container_width=True):
+            action({"cmd": "client", "mac": mac, "action": "block"}, "Klien diblokir.")
+    blocked = status.get("blocked") or []
+    if blocked:
+        st.markdown('<div class="k-section">Diblokir (%d)</div>' % len(blocked), unsafe_allow_html=True)
+        for mac in blocked:
+            c1, c2 = st.columns([3, 2])
+            c1.code(mac, language=None)
+            if c2.button("Buka blokir", key="k-unblock-" + mac, use_container_width=True):
+                action({"cmd": "client", "mac": mac, "action": "unblock"}, "Blokir dibuka.")
+
+
+def render_kiosk_device(status, busy):
+    cfg, opt = status["config"], status["options"]
+    st.markdown('<div class="k-section">Layar</div>', unsafe_allow_html=True)
+    levels = opt["brightness"]
+    current = min(levels, key=lambda v: abs(v - cfg["brightness"]))
+    level = st.radio("Kecerahan (%)", levels, index=levels.index(current), horizontal=True)
+    if level != current:
+        kiosk_set({"brightness": level}, "Kecerahan %d%%." % level)
+    timeouts = opt["screen_timeout"]
+    timeout = st.radio("Layar mati setelah", timeouts, horizontal=True,
+                       index=timeouts.index(cfg["screen_timeout"]) if cfg["screen_timeout"] in timeouts else 0,
+                       format_func=lambda v: "tidak pernah" if not v else ("%d dtk" % v if v < 60 else "%d mnt" % (v // 60)))
+    if timeout != cfg["screen_timeout"]:
+        kiosk_set({"screen_timeout": timeout}, "Batas waktu layar disimpan.")
+    st.caption("Saat kiosk tampil, layar tetap menyala.")
+
+    st.markdown('<div class="k-section">Daya & performa</div>', unsafe_allow_html=True)
+    profiles = opt["cpu_profile"]
+    profile = st.radio("Profil CPU", profiles, horizontal=True,
+                       index=profiles.index(cfg["cpu_profile"]) if cfg["cpu_profile"] in profiles else 1,
+                       format_func=lambda p: {"eco": "Hemat", "balanced": "Seimbang", "performance": "Cepat"}.get(p, p))
+    if profile != cfg["cpu_profile"]:
+        kiosk_set({"cpu_profile": profile}, "Profil CPU diubah.")
+    eco = st.toggle("Hemat otomatis saat baterai ≤ 20%", cfg["auto_eco_battery"])
+    if eco != cfg["auto_eco_battery"]:
+        kiosk_set({"auto_eco_battery": eco}, "Disimpan.")
+    low = st.toggle("Matikan HP saat baterai kritis", cfg["low_battery_shutdown"])
+    if low != cfg["low_battery_shutdown"]:
+        kiosk_set({"low_battery_shutdown": low}, "Disimpan.")
+
+    st.markdown('<div class="k-section">Perangkat</div>', unsafe_allow_html=True)
+    # Dua langkah (bukan checkbox kecil): tekan sekali, lalu konfirmasi dengan tombol besar.
+    pending = st.session_state.get("k-power")
+    if pending:
+        st.warning("Yakin %s HP? Hotspot dan kiosk akan terputus." %
+                   ("me-reboot" if pending == "reboot" else "mematikan"))
+        c1, c2 = st.columns(2)
+        if c1.button("Ya, lanjutkan", type="primary", key="k-power-yes", use_container_width=True):
+            st.session_state.pop("k-power", None)
+            action({"cmd": "power", "action": pending, "confirm": True},
+                   "Perangkat akan %s." % ("reboot" if pending == "reboot" else "dimatikan"))
+        if c2.button("Batal", key="k-power-no", use_container_width=True):
+            st.session_state.pop("k-power", None)
+            st.rerun()
+    else:
+        c1, c2 = st.columns(2)
+        if c1.button("⟳  Reboot", key="k-reboot", disabled=busy, use_container_width=True):
+            st.session_state["k-power"] = "reboot"
+            st.rerun()
+        if c2.button("⏻  Matikan HP", key="k-poweroff", disabled=busy, use_container_width=True):
+            st.session_state["k-power"] = "poweroff"
+            st.rerun()
+
+
+def render_kiosk_join():
     st.markdown('<div class="k-section">Gabung WiFi</div>', unsafe_allow_html=True)
     join = control({"cmd": "wifi_join"})
     if join.get("ok"):
@@ -1198,6 +1498,36 @@ def render_kiosk():
                 st.code(join["psk"], language=None)
         else:
             st.caption("WiFi terbuka (tanpa kata sandi).")
+
+
+def render_kiosk():
+    st.markdown(KIOSK_CSS, unsafe_allow_html=True)
+    page = st.radio("Halaman", KIOSK_PAGES, horizontal=True, key="k-page", label_visibility="collapsed")
+    if page == KIOSK_PAGES[0]:
+        render_kiosk_live()
+        render_kiosk_join()
+    else:
+        status = control({"cmd": "status"})
+        if not status.get("ok"):
+            st.error(status.get("error", "POCO-TUI tidak berjalan"))
+        elif not os.environ.get("DASHBOARD_PASSWORD"):
+            st.warning("Mengubah pengaturan butuh DASHBOARD_PASSWORD di .env (lalu restart pocotui-dashboard).")
+        else:
+            busy = bool(status.get("busy")) or status["hotspot"]["state"] in ("starting", "stopping")
+            kiosk_flash()
+            if status.get("busy"):
+                st.info("POCO-TUI sedang: %s" % status["busy"])
+            kiosk_restart_hint(status, busy)
+            if page == KIOSK_PAGES[1]:
+                render_kiosk_wifi(status, busy)
+            elif page == KIOSK_PAGES[2]:
+                render_kiosk_clients(status, busy)
+            elif page == KIOSK_PAGES[3]:
+                render_kiosk_device(status, busy)
+            else:
+                render_usb_tab(busy)
+                st.divider()
+                render_hid_tab(busy)
     st.markdown('<div class="k-section">Tampilan</div>', unsafe_allow_html=True)
     if st.button("Dashboard lengkap", key="k-full", use_container_width=True):
         st.query_params["view"] = "full"

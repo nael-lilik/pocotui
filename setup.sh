@@ -195,8 +195,10 @@ echo
 if [ -d "$DIR/.git" ]; then
   case " $* " in
     *" --auto-update "*|*" --no-auto-update "*) ;;
-    *) if yesno "Aktifkan auto-update dari Git (cek tiap jam, pasang otomatis)?" n; then
+    *) if yesno "Aktifkan auto-update dari Git (cek tiap jam, pasang otomatis)?" y; then
          set -- "$@" --auto-update
+       else
+         set -- "$@" --no-auto-update
        fi ;;
   esac
 fi

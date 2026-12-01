@@ -81,7 +81,7 @@ Menjalankan ulang wizard aman: nilai lama menjadi default dan `.env` lama dicada
 | `sudo ./install.sh --update` | Pasang ulang program dari source lokal; paket & konfigurasi dipertahankan |
 | `sudo ./install.sh --no-packages` | Lewati pemasangan paket (hanya salin file) |
 | `sudo ./install.sh --kiosk` | + paket mode kiosk (`sway`, `wvkbd-mobintl`, `chromium`, `seatd`; bisa ratusan MB) |
-| `sudo ./install.sh --auto-update` | Periksa Git tiap jam dan perbarui otomatis |
+| `sudo ./install.sh --auto-update` | Periksa Git tiap jam dan perbarui otomatis (default pada instalasi baru) |
 | `sudo ./install.sh --no-auto-update` | Matikan auto-update |
 | `sudo ./install.sh --uninstall` | Hapus program, service, auto-update; kembalikan autostart |
 
@@ -192,6 +192,28 @@ melepas pembatas. **Eco otomatis saat baterai ≤20%** aktif saat discharging da
 Kontrol CPU butuh akses tulis ke cpufreq (jalankan TUI sebagai root).
 
 ## Fitur lanjutan
+
+### Multi-guna: smart router, server & NAS, monitoring
+
+Menu > **Multi-guna** (juga di dashboard web > Pengaturan > Multi-guna):
+
+| Bagian | Fitur |
+|---|---|
+| Smart router | **Blokir iklan & pelacak** lewat DNS hotspot (daftar StevenBlack, perbarui kapan saja); **batas kecepatan per klien** (unduh & unggah, 256 kbps sampai 10 Mbps, memakai `tc`) |
+| Server & NAS | App sekali-klik di podman: File share web (port 8081), Samba `\\IP-HP\Data`, Syncthing (backup/sinkron, 8384), Jellyfin (8096), Home Assistant (8123), Uptime Kuma (3001). Semua berbagi folder `/var/lib/pocotui/share`; data app di `/var/lib/pocotui/apps` dan tidak ikut terhapus saat app dihapus |
+| Monitoring | Pemakaian data harian/bulanan dari interface upstream, kuota bulanan, **notifikasi Telegram** (hotspot error, perangkat baru, kuota 80%/100%, update terpasang) |
+| Akses jarak jauh | **Tailscale**: bekerja walau LTE di belakang CGNAT, tanpa port forward; bisa dijadikan exit node |
+
+Paket `tc` (iproute2-tc), `podman`, dan `tailscale` dipasang otomatis oleh `install.sh` dan oleh update; bila masih
+kurang, TUI menawarkan pemasangan saat fitur dibuka. Bot Telegram: `/usage`, `/apps`, `/remote`.
+
+### Update otomatis berkala
+
+Instalasi baru dari clone Git memasang auto-update secara default (timer/cron tiap jam; matikan dengan
+`--no-auto-update`). TUI juga memeriksa update tiap jam sebagai cadangan bila cron tidak berjalan
+(Menu > Update POCO-TUI > Update otomatis berkala). Bila update berhasil: dashboard web dan bot Telegram dimulai ulang
+saat itu juga, dan TUI memulai ulang dirinya begitu tidak sibuk (hotspot tetap berjalan). Selama mode kiosk tampil,
+restart TUI ditunda sampai kiosk ditutup.
 
 ### Dashboard web
 
