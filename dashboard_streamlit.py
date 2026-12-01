@@ -638,12 +638,18 @@ def render_settings():
                                    index=opt["screen_timeout"].index(cfg["screen_timeout"])
                                    if cfg["screen_timeout"] in opt["screen_timeout"] else 0,
                                    format_func=lambda v: "Tidak pernah" if not v else "%d detik" % v)
+            margins = opt.get("top_margin") or [cfg.get("top_margin", 2)]
+            top_margin = st.selectbox("Margin atas layar TUI", margins,
+                                      index=margins.index(cfg["top_margin"]) if cfg.get("top_margin") in margins else 0,
+                                      format_func=lambda v: "%d baris" % v,
+                                      help="Baris kosong di atas TUI; naikkan bila bagian atas layar HP tertutup.")
             theme = c3.selectbox("Tema", opt["themes"],
                                  index=opt["themes"].index(cfg["theme"]) if cfg["theme"] in opt["themes"] else 0)
             if st.form_submit_button("Simpan sistem", type="primary"):
                 submit(cfg, {"cpu_profile": cpu, "auto_eco_battery": auto_eco, "low_battery_shutdown": low_batt,
                              "idle_hotspot_timeout": 1800 if idle else 0, "autostart": autostart,
-                             "brightness": brightness, "screen_timeout": timeout, "theme": theme})
+                             "brightness": brightness, "screen_timeout": timeout, "theme": theme,
+                             "top_margin": top_margin})
 
         render_power_zone(busy)
 
