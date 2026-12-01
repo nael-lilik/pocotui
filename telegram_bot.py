@@ -163,7 +163,7 @@ def sms_inbox(limit=5):
         messages.append((fields.get("sms.properties.timestamp", ""), fields.get("sms.content.number", "?"),
                          fields.get("sms.content.text", "")))
     if not messages:
-        if "error" in listing.lower():
+        if any(word in listing.lower() for word in ("error", "no such file", "not found")):
             return "⚠️ SMS tidak bisa dibaca: %s" % listing.strip()[-300:]
         return "📭 Tidak ada SMS"
     messages.sort(reverse=True)

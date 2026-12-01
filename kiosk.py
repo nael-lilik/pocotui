@@ -156,10 +156,16 @@ def ensure_dashboard(url):
                     ["rc-service", "pocotui-dashboard", "start"]):
         if shutil.which(command[0]):
             subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    for _ in range(10):
+    has_service = any(os.path.exists(p) for p in (
+        "/etc/systemd/system/pocotui-dashboard.service", "/etc/init.d/pocotui-dashboard"))
+    # Streamlit butuh waktu lama untuk start di HP: tunggu service, jangan jalankan salinan kedua
+    # (port bentrok, service masuk loop restart, dan proses yatim tak bisa dikendalikan service).
+    for _ in range(60 if has_service else 5):
         if dashboard_up(url):
             return True
         time.sleep(1)
+    if has_service:
+        return False
     # Tanpa service (mis. Streamlit dipasang otomatis setelah install.sh): jalankan langsung.
     script = pocotui.script_path("pocotui_dashboard.py")
     if os.path.isfile(script):

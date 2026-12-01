@@ -4412,10 +4412,18 @@ UPSTREAM_EXCLUDED = ("docker", "veth", "br-", "virbr", "tun", "tap")
 
 def upstream_candidates(app):
     """Interface yang boleh jadi upstream: sama untuk menu TUI, dashboard web, dan validasinya."""
-    ap = app.hs.ap or app.hs.ap_iface()
+    # phy_iface() menjalankan `iw dev` (bisa lambat); fungsi ini dipanggil dari thread utama TUI
+    # untuk tiap status dashboard, jadi hasilnya di-cache sebentar.
+    cached = getattr(app, "_phy_cache", None)
+    if cached and time.monotonic() - cached[0] < 30:
+        phy = cached[1]
+    else:
+        phy = app.hs.phy_iface()
+        app._phy_cache = (time.monotonic(), phy)
+    ap = app.hs.ap or (app.cfg["ap_name"] if app.cfg["virtual_ap"] else phy)
     blocked = {ap, app.cfg["ap_name"]}
     if not app.cfg["virtual_ap"]:
-        blocked.add(app.hs.phy_iface())          # AP langsung di wlan: radio itu sendiri bukan upstream
+        blocked.add(phy)                          # AP langsung di wlan: radio itu sendiri bukan upstream
     return [n for n in list_ifaces() if n not in blocked and not n.startswith(UPSTREAM_EXCLUDED)]
 
 
@@ -4833,7 +4841,9 @@ class ControlServer(threading.Thread):
                 if started:
                     done.wait(30)                    # sudah berjalan: tunggu hasil sebenarnya
                 if not done.is_set():
-                    box["reply"] = {"ok": False, "error": "TUI tidak merespons; permintaan dibatalkan"}
+                    box["reply"] = {"ok": False, "error": (
+                        "TUI masih memproses permintaan; cek lagi sebentar lagi" if started
+                        else "TUI tidak merespons; permintaan dibatalkan")}
             self.reply(conn, box["reply"])
 
     @staticmethod
