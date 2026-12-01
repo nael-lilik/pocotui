@@ -4033,7 +4033,7 @@ def camera_menu(app):
             "Webcam / CCTV portabel",
             ["", "  Video MJPEG on-demand; tidak merekam otomatis.",
              "  Viewer: %s://%s:%s/" % (scheme, display_host, port),
-             "  Hanya satu viewer aktif; ffmpeg berhenti saat viewer tutup.",
+             "  Banyak viewer sekaligus; kamera mati saat tidak ditonton.",
              "  Kamera memakai baterai dan dapat menjadi panas.",
              "  Kamera V4L2 dan ffmpeg harus tersedia.",
              "  Login viewer: username %s + password." % camera_credentials(a)[0],
@@ -4961,6 +4961,27 @@ def control_device(app, request):
     return {"ok": True}
 
 
+def camera_restart_later(app):
+    """Kredensial berubah: server kamera yang berjalan dimulai ulang sekali (kredensial dibaca saat start)."""
+    if getattr(app, "_camera_restart_pending", False) or not camera_pid():
+        return
+    app._camera_restart_pending = True
+
+    def restart():
+        if app.busy:                       # tunggu job lain selesai
+            threading.Timer(2, lambda: app.post(restart)).start()
+            return
+        app._camera_restart_pending = False
+        camera_stop(app)
+        for _ in range(30):
+            if not camera_pid():
+                break
+            time.sleep(0.1)
+        camera_start(app)
+        app.log("kredensial webcam diperbarui; camera stream dimulai ulang")
+    app.post(restart)
+
+
 def control_camera(app, request):
     """Kiosk/dashboard: status & nyala/mati server kamera. Kredensial hanya lewat socket root."""
     action = request.get("action", "status")
@@ -4977,6 +4998,8 @@ def control_camera(app, request):
         if camera_pid():
             camera_stop(app)
         return {"ok": True}
+    if action == "log":
+        return {"ok": True, "lines": tail_lines(os.path.join(RUN, "camera.log"), 25)}
     user, password = camera_credentials(app)
     device = os.environ.get("CAMERA_DEVICE", "/dev/video0")
     return {"ok": True, "running": bool(camera_pid()), "port": int(os.environ.get("CAMERA_PORT", "8090")),
@@ -5625,8 +5648,8 @@ CONTROL_SETTINGS = {
     "screen_timeout": (_choice([0, 15, 30, 60, 120, 300]), False, None),
     "top_margin": (_choice([0, 1, 2, 4, 6, 8, 12]), False, None),
     "theme": (_choice(None), False, lambda app, v: app.init_colors()),   # diisi setelah THEMES
-    "camera_user": (_text(lambda t: val_camera_user(t)), False, None),
-    "camera_password": (_text(lambda t: val_camera_password(t)), False, None),
+    "camera_user": (_text(lambda t: val_camera_user(t)), False, lambda app, v: camera_restart_later(app)),
+    "camera_password": (_text(lambda t: val_camera_password(t)), False, lambda app, v: camera_restart_later(app)),
     "adblock": (_boolean, True, None),
     "data_quota_gb": (_choice(QUOTA_CHOICES), False, None),
     "notify_telegram": (_boolean, False, None),

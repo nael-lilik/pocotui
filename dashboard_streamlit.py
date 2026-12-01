@@ -435,7 +435,7 @@ def render_dashboard():
             if camera_probe_error:
                 st.caption(f"Detail health check: {camera_probe_error}")
         st.caption(
-            "Stream MJPEG hanya aktif saat ada viewer; mendukung satu viewer dan tidak menyimpan rekaman. "
+            "Stream MJPEG hanya aktif saat ada viewer; banyak viewer sekaligus, tanpa rekaman. "
             "Aktivitas kamera memakai baterai dan dapat menaikkan suhu."
         )
         st.caption("Remote viewer perlu password + HTTPS; percayai sertifikat perangkat pada klien.")
@@ -967,7 +967,7 @@ def render_settings():
                     values["camera_password"] = ""
                 elif password:
                     values["camera_password"] = password
-                submit(cfg, values, "Kredensial webcam disimpan. Mulai ulang camera stream agar berlaku.")
+                submit(cfg, values, "Kredensial webcam disimpan; camera stream dimulai ulang otomatis bila sedang berjalan.")
 
     # -- Update --------------------------------------------------------------------
     if section == "USB installer":
@@ -1565,16 +1565,28 @@ class CameraFeed:
         self.seen = 0.0
         self.thread = None
         self.frames = 0
+        self.retry_at = 0.0
+        self.key = None
 
     def latest(self, info):
         self.seen = time.monotonic()
+        key = (info.get("port"), info.get("tls"), info.get("user"), info.get("password"))
         with self.lock:
-            if not self.thread or not self.thread.is_alive():
+            alive = self.thread and self.thread.is_alive()
+            if key != self.key:                    # kredensial/port berubah: sambung ulang segera
+                self.key, self.retry_at, self.error = key, 0.0, None
+                self.stop = True if alive else False
+            if (not alive or getattr(self, "stop", False)) and time.monotonic() >= self.retry_at:
                 import threading
+                self.stop = False
                 self.error = None
+                self.frame = None
                 self.thread = threading.Thread(target=self.run, args=(dict(info),), daemon=True)
                 self.thread.start()
         return self.frame, self.error
+
+    def retry(self):
+        self.retry_at = 0.0
 
     def run(self, info):
         import base64
@@ -1591,9 +1603,10 @@ class CameraFeed:
             context.check_hostname = False
             context.verify_mode = _ssl.CERT_NONE
         try:
-            with urllib.request.urlopen(request, timeout=10, context=context) as response:
+            # libcamera bisa butuh >10 dtk sampai frame pertama.
+            with urllib.request.urlopen(request, timeout=35, context=context) as response:
                 buffer = b""
-                while time.monotonic() - self.seen < 15:
+                while time.monotonic() - self.seen < 15 and not getattr(self, "stop", False):
                     chunk = response.read(16384)
                     if not chunk:
                         break
@@ -1606,14 +1619,23 @@ class CameraFeed:
                         buffer = buffer[end + 2:]
                     elif len(buffer) > 4 * 1024 * 1024:
                         buffer = b""
+        except urllib.error.HTTPError as error:
+            detail = error.read(400).decode("utf-8", "replace")
+            import re as _re
+            detail = _re.sub(r"<[^>]+>", " ", detail)
+            detail = " ".join(detail.split())
+            if error.code == 401:
+                self.error = "login kamera ditolak (server kamera memakai sandi lama? matikan lalu nyalakan kamera)"
+            elif "satu viewer" in detail or "digunakan oleh viewer lain" in detail:
+                self.error = "kamera sedang dipakai viewer lain (satu viewer saja)"
+            else:
+                m = _re.search(r"(Kamera gagal:.*?)(?:Error code explanation|$)", detail)
+                self.error = (m.group(1) if m else "HTTP %s %s" % (error.code, detail[:200])).strip()
         except Exception as error:  # noqa
-            message = str(error)
-            if "503" in message:
-                message = "kamera sedang dipakai viewer lain (satu viewer saja)"
-            elif "401" in message:
-                message = "login kamera ditolak"
-            self.error = message
-        self.frame = None if self.error else self.frame
+            self.error = "server kamera tidak menjawab: %s" % error
+        if self.error:
+            self.frame = None
+            self.retry_at = time.monotonic() + 15      # jangan hujani server dengan percobaan
 
 
 @st.cache_resource
@@ -1626,9 +1648,16 @@ def render_camera_live(info):
     frame, error = camera_feed().latest(info)
     if error:
         st.error("Kamera: %s" % error)
-        if "libcamera" in error or "Broken pipe" in error or "503" in error:
+        if st.button("↻ Coba lagi", key="cam-retry"):
+            camera_feed().retry()
+            st.rerun()
+        if "libcamera" in error or "Broken pipe" in error:
             st.caption("Kamera HP (Poco F1) butuh libcamera: apk add libcamera-gstreamer gstreamer-tools "
-                       "gst-plugins-good — dipasang otomatis saat update. Detail: /run/pocotui/camera.log")
+                       "gst-plugins-good (dipasang otomatis saat update).")
+        log = control({"cmd": "camera", "action": "log"})
+        if log.get("lines"):
+            with st.expander("Log kamera"):
+                st.code("\n".join(log["lines"]), language=None)
     elif frame:
         st.image(frame, use_container_width=True)
         st.download_button("📸  Simpan foto", frame, file_name=time.strftime("kamera-%Y%m%d-%H%M%S.jpg"),
@@ -1906,6 +1935,10 @@ def render_kiosk_camera():
     if not info["device_exists"]:
         st.caption("Catatan: %s tidak ada; kamera dicoba lewat libcamera (kamera HP) — atur CAMERA_DEVICE untuk "
                    "webcam V4L2." % info["device"])
+    if not info["running"] and "camera" in str(info.get("busy") or "").lower():
+        st.info("⏳ %s…" % info["busy"])
+        time.sleep(2)
+        st.rerun()
     if not info["running"]:
         st.info("Server kamera mati.")
         if st.button("📷  Nyalakan kamera", type="primary", key="k-cam-on", use_container_width=True):
@@ -1921,7 +1954,7 @@ def render_kiosk_camera():
         control({"cmd": "camera", "action": "stop"})
         time.sleep(1)
         st.rerun()
-    st.caption("Satu viewer: selama tampil di sini, viewer kamera lain ditolak. Kamera memakai baterai.")
+    st.caption("Bisa ditonton bersamaan dari dashboard, browser, dan Telegram. Kamera mati sendiri bila tidak ditonton.")
 TERMINAL_PORT = 7681
 
 

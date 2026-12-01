@@ -216,7 +216,7 @@ untuk root pakai `sudo`/`doas` setelah login. `ttyd` dipasang bersama paket kios
 ### Kamera & peta GPS di kiosk
 
 - Tab **📷 Kamera**: nyalakan/matikan server kamera dan lihat live langsung di layar HP, lalu simpan foto. Dashboard
-  membaca stream memakai user/sandi webcam, jadi tidak ada login kamera terpisah (satu viewer pada satu waktu).
+  membaca stream memakai user/sandi webcam, jadi tidak ada login kamera terpisah. Banyak viewer bisa menonton bersamaan.
 - Tab **🗺️ Peta** (juga dashboard > Monitor > GPS & Peta): peta OpenStreetMap dengan lintasan dan posisi GPS. Tile yang
   pernah tampil **disimpan di HP** (`/var/lib/pocotui/tiles`) dan dipakai lagi saat offline; tombol **Simpan peta
   sekitar** mengunduh area 1/2/5 km (maks. 400 tile) untuk perjalanan tanpa sinyal. Opsi `.env`: `MAP_TILE_URL`,
@@ -241,6 +241,11 @@ Kamera Poco F1 (Qualcomm CAMSS) di kernel mainline umumnya tidak bisa dibaca lan
 (`VIDIOC_STREAMON: Broken pipe`); server kamera kini otomatis mencoba **V4L2 lalu libcamera** (GStreamer
 `libcamerasrc`) dan mengingat yang berhasil. Paksa dengan `CAMERA_BACKEND=v4l2|libcamera`, pilih kamera dengan
 `CAMERA_LIBCAMERA_NAME`. Paket `gstreamer-tools gst-plugins-good libcamera-gstreamer` dipasang otomatis.
+
+Mengganti user/sandi webcam (TUI atau dashboard) langsung memulai ulang server kamera yang sedang berjalan, jadi sandi
+baru langsung berlaku. Login langsung ke port kamera (`http://IP-HP:8090`) hanya bisa dari perangkat lain bila
+`CAMERA_HOST` diatur ke alamat jaringan beserta `CAMERA_TLS_CERT`/`CAMERA_TLS_KEY`; tanpa itu server kamera hanya di
+127.0.0.1 dan aksesnya lewat dashboard.
 
 Melihat kamera dari jauh tanpa membuka port kamera:
 - **Dashboard web** > Pengaturan > Webcam (dan tab 📷 Kamera di kiosk): live view lewat dashboard, ikut login/TLS
@@ -468,7 +473,7 @@ bertingkat sampai 15 menit. Data lokasi sensitif: jangan mengekspos port Redis k
 ### Webcam / CCTV portabel
 
 Menu > Monitoring & layanan > **Webcam / CCTV > Jalankan camera stream** menyalakan server MJPEG on-demand
-dari kamera V4L2 (FFmpeg). Capture hanya berjalan selama ada viewer, satu viewer, tanpa rekaman. Default hanya
+dari kamera V4L2 (FFmpeg). Capture hanya berjalan selama ada viewer (satu tangkapan dibagi ke banyak viewer), tanpa rekaman. Default hanya
 `127.0.0.1`; akses jaringan butuh `CAMERA_HOST=0.0.0.0`, password, dan sertifikat TLS.
 Username dan password viewer diatur di menu **Webcam / CCTV > Username viewer / Password viewer**
 (disimpan di `config.json` dan menimpa `CAMERA_USER`/`CAMERA_PASSWORD` di `.env`; server yang sedang jalan
