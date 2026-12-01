@@ -39,6 +39,7 @@ sentuh yang rusak atau tidak terbaca.
 | Dashboard web | Streamlit read-only, login + HTTPS untuk akses jaringan, **mode kiosk** layar penuh di HP |
 | Captive portal | Klien harus login/setuju dulu sebelum mendapat internet |
 | Modem | Inbox SMS di TUI (baca/hapus, penanda pesan baru), status LTE |
+| USB | HP sebagai flashdisk/CD-ROM berisi ISO (installer disk), ISO bisa diunduh lewat bot Telegram |
 | Monitoring | Snort/Suricata, GPS + peta jejak lokal, penyimpanan GPS ke Redis, webcam MJPEG |
 | Bot Telegram | Status perangkat baca-saja, jawab pertanyaan umum tanpa LLM, LLM opsional |
 | Pemeliharaan | Wizard `setup.sh`, `install.sh --update`, auto-update dari Git tiap jam |
@@ -95,8 +96,7 @@ memasang dependensi yang baru dibutuhkan versi terbaru (mis. `seatd` untuk kiosk
 yang sudah ada.
 
 `--update` tidak mengambil perubahan dari Git; jalankan `git pull` dulu, atau pakai auto-update. Jika
-dashboard berjalan, servicenya dimulai ulang. TUI yang sedang berjalan memakai versi baru setelah dibuka
-ulang (hotspot tidak diputus). Bot Telegram yang berjalan manual perlu dimulai ulang.
+dashboard berjalan, servicenya dimulai ulang. TUI yang sedang berjalan dimulai ulang otomatis ke versi baru setelah update selesai (ditunda bila sedang ada proses; hotspot tidak diputus). Bot Telegram yang berjalan manual perlu dimulai ulang.
 
 Jika Streamlit terpasang, installer mengaktifkan service dashboard saat boot (`pocotui-dashboard` di OpenRC
 atau `pocotui-dashboard.service` di systemd), bind ke `127.0.0.1:7890`. Kendalikan dengan
@@ -248,6 +248,29 @@ tidak pernah diambil alih.
 - Auto-update ditunda selama kiosk tampil. Log: `/run/pocotui/kiosk.log` (termasuk daftar perangkat input
   dan mana yang terdeteksi sebagai layar sentuh).
 
+### USB installer disk (ISO)
+
+HP bisa menjadi **flashdisk/CD-ROM berisi file ISO** untuk boot installer OS di PC (seperti DriveDroid),
+memakai Linux USB gadget (`configfs`, fungsi `mass_storage`).
+
+1. Taruh file `.iso`/`.img` di `/var/lib/pocotui/iso` (atau `/root/iso`, `/home/*/iso`; ubah dengan
+   `ISO_DIR`), mis. `scp file.iso root@<IP-HP>:/var/lib/pocotui/iso/`, atau unduh lewat bot Telegram:
+   `/iso <url> [nama.iso] [sha256]`.
+2. Menu **USB installer (ISO)** (atau dashboard web > Pengaturan > USB installer) > pilih ISO dan mode:
+   - **USB disk**: untuk ISO "hybrid" modern (Ubuntu, Fedora, Debian, ...) dan boot UEFI. Disarankan.
+   - **CD-ROM** (`cdrom=1`): untuk ISO klasik/installer lama.
+3. Colokkan HP ke PC lalu boot dari USB. ISO selalu hanya-baca. Ganti ISO dengan mode yang sama tanpa
+   memutus USB; **Lepas dari USB** untuk mengakhiri.
+
+Bila sudah ada gadget USB aktif (mis. jaringan USB postmarketOS untuk SSH lewat kabel), fungsi
+`mass_storage` ditambahkan ke gadget itu; jaringan USB terputus sebentar saat ISO dipasang/dilepas. Bila
+belum ada, POCO-TUI membuat gadget sendiri. Butuh kernel dengan `libcomposite` dan `usb_f_mass_storage`.
+
+**Unduh ISO lewat Telegram**: lampiran Telegram untuk bot dibatasi 20 MB, jadi kirim URL: `/iso <url>`
+(opsional nama file dan SHA-256 untuk verifikasi). Perintah lain: `/iso list`, `/iso status`, `/iso batal`,
+`/iso hapus <nama.iso>`. Unduhan disimpan sebagai `.part` dan baru dipindahkan bila lengkap (dan
+checksum cocok); ruang kosong diperiksa sebelum mulai.
+
 ### Captive portal
 
 Pengaturan > Hotspot / WiFi > **Captive portal** membuat klien harus login dulu sebelum mendapat internet.
@@ -273,6 +296,7 @@ atur `TELEGRAM_ALLOWED_USER_ID`.
 | `/lte`, `/sms` | Status modem, daftar SMS |
 | `/wifiscan`, `/btscan`, `/blescan` | Pindai WiFi / Bluetooth |
 | `/containers`, `/docker ps [-a] \| images \| stats --no-stream` | Container (baca-saja) |
+| `/iso <url> [nama.iso] [sha256]` | Unduh ISO ke HP untuk USB installer; `/iso list`, `status`, `batal`, `hapus` |
 | `/ask <pertanyaan>` | Tanya (lokal dulu bila LLM mati) |
 | `/llm [on\|off\|auto]` | Lihat/ubah mode LLM sampai bot dimulai ulang |
 
@@ -315,7 +339,7 @@ sudo ./install.sh --no-auto-update   # matikan
 ```
 
 Dari layar HP: Menu > **Update POCO-TUI** > **Cek update** atau **Update sekarang** (dengan konfirmasi).
-Setelah update terpasang, pilih **Mulai ulang TUI** untuk memakai versi baru; hotspot tetap berjalan.
+Setelah update terpasang, TUI **dimulai ulang otomatis** ke versi baru (hotspot tetap berjalan).
 **Riwayat update** menampilkan isi log update.
 
 Auto-update memakai salinan source terpisah di `/opt/pocotui` milik root, di-clone dari remote `origin`

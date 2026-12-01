@@ -486,7 +486,8 @@ def action(request, success):
     st.rerun()
 
 
-SETTINGS_SECTIONS = ["WiFi", "Jaringan", "Klien", "SMS & LTE", "Sistem & daya", "Webcam", "Update", "Log"]
+SETTINGS_SECTIONS = ["WiFi", "Jaringan", "Klien", "SMS & LTE", "Sistem & daya", "Webcam", "USB installer",
+                     "Update", "Log"]
 
 
 def render_settings():
@@ -675,11 +676,14 @@ def render_settings():
                 submit(cfg, values, "Kredensial webcam disimpan. Mulai ulang camera stream agar berlaku.")
 
     # -- Update --------------------------------------------------------------------
-    if section == SETTINGS_SECTIONS[6]:
+    if section == "USB installer":
+        render_usb_tab(busy)
+
+    if section == "Update":
         render_update_tab(busy)
 
     # -- Log -----------------------------------------------------------------------
-    if section == SETTINGS_SECTIONS[7]:
+    if section == "Log":
         render_log_tab()
 
 
@@ -765,6 +769,44 @@ def render_update_tab(busy):
                 st.caption("Pakai versi baru: Sistem & daya > Mulai ulang TUI.")
     with st.expander("Riwayat update"):
         st.code("\n".join(info["log"][-60:]))
+
+
+def human_size(size):
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return "%.1f %s" % (size, unit)
+        size /= 1024.0
+
+
+def render_usb_tab(busy):
+    st.markdown("HP tampil di PC sebagai **flashdisk/CD-ROM** berisi file ISO, untuk boot installer OS.")
+    info = control({"cmd": "usb", "action": "status"})
+    if not info.get("ok"):
+        st.warning(info.get("error", "Gagal membaca status USB"))
+        return
+    status, images = info["status"], info["images"]
+    if status.get("active"):
+        st.success("AKTIF: %s sebagai %s" % (os.path.basename(status.get("file", "")),
+                                             "CD-ROM" if status.get("mode") == "cdrom" else "USB disk"))
+        if st.button("Lepas dari USB", disabled=busy):
+            action({"cmd": "usb", "action": "detach"}, "ISO dilepas dari USB.")
+    elif status.get("error"):
+        st.warning("USB gadget: %s" % status["error"])
+    if not images:
+        st.info("Belum ada file ISO. Salin file .iso ke `/var/lib/pocotui/iso` di HP "
+                "(mis. `scp file.iso root@<IP-HP>:/var/lib/pocotui/iso/`), atau atur `ISO_DIR`.")
+        return
+    with st.form("usb"):
+        labels = ["%s (%s)" % (image["name"], human_size(image["size"])) for image in images]
+        choice = st.selectbox("File ISO", range(len(images)), format_func=lambda i: labels[i])
+        mode = st.radio("Tampil di PC sebagai", ["disk", "cdrom"], horizontal=True,
+                        format_func=lambda m: "USB disk (ISO hybrid modern, UEFI)" if m == "disk"
+                        else "CD-ROM (ISO klasik)")
+        st.caption("ISO hanya-baca. Jaringan USB (SSH lewat kabel) putus sebentar saat ISO dipasang.")
+        if st.form_submit_button("Aktifkan" if not status.get("active") else "Ganti ISO", type="primary",
+                                 disabled=busy):
+            action({"cmd": "usb", "action": "attach", "path": images[choice]["path"], "mode": mode},
+                   "ISO dipasang; colokkan HP ke PC lalu boot dari USB.")
 
 
 def render_log_tab():

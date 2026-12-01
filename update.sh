@@ -84,6 +84,10 @@ g merge --ff-only --quiet '@{u}'
 
 if "$REPO/install.sh" --update >> "$LOG" 2>&1; then
   log "update selesai: $(g rev-parse --short HEAD)"
+  # Minta TUI yang sedang berjalan memulai ulang dirinya ke versi baru (hotspot tetap jalan).
+  if [ -d /run/pocotui ]; then
+    date +%s > /run/pocotui/restart-requested 2>/dev/null || true
+  fi
 else
   log "install.sh --update gagal; lihat $LOG"
   exit 1
