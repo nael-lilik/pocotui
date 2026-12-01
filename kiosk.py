@@ -346,6 +346,7 @@ def launch(url):
         browser += ["--user-data-dir=%s" % profile]
         if os.geteuid() == 0:
             browser.append("--no-sandbox")       # chromium menolak jalan sebagai root tanpa ini
+            browser.append("--test-type")        # sembunyikan bilah peringatan "--no-sandbox"
         if url.startswith("https"):
             browser.append("--ignore-certificate-errors")   # sertifikat self-signed, hanya 127.0.0.1
     else:

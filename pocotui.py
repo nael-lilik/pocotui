@@ -4657,8 +4657,7 @@ def system_menu(app):
             return
 
         def go():
-            a.kiosk_requested = True      # main() beralih ke kiosk.py setelah curses ditutup
-            a.running = False
+            a.start_kiosk()               # TUI tetap jalan di belakang (kanal kontrol untuk dashboard)
 
         def ready():
             try:
@@ -5027,6 +5026,8 @@ def restart_blocker(app):
     """Alasan TUI tidak boleh dimulai ulang sekarang (exec mematikan thread job di tengah jalan)."""
     if app.busy:
         return "sedang sibuk: %s" % app.busy
+    if getattr(app, "kiosk_proc", None):
+        return "mode kiosk sedang tampil"
     if getattr(app, "hid_active", 0):
         return "sedang mengirim input keyboard/mouse"
     if app.hs.state in ("starting", "stopping"):
@@ -5324,6 +5325,7 @@ class App:
         self.running = True
         self.stop_on_exit = False
         self.kiosk_requested = False
+        self.kiosk_proc = None
         self.restart_requested = False
         self.logbuf = collections.deque(maxlen=300)
         self.display = Display(self.demo)
@@ -5686,8 +5688,41 @@ class App:
         except Exception:
             pass
 
+    def start_kiosk(self):
+        """Jalankan kiosk.py sebagai proses anak. TUI tidak ditutup: dashboard butuh kanal
+        kontrolnya, dan hotspot/otomasi tetap diawasi. Tombol fisik diserahkan ke kiosk."""
+        if self.buttons:
+            self.buttons.stop_flag = True
+            self.buttons.join(1.5)
+            self.buttons = None
+        try:
+            curses.endwin()
+        except curses.error:
+            pass
+        self.log("masuk mode kiosk")
+        self.kiosk_proc = subprocess.Popen([sys.executable, script_path("kiosk.py")])
+
+    def finish_kiosk(self):
+        self.kiosk_proc = None
+        self.log("kembali dari mode kiosk")
+        self.buttons = Buttons(self.q, grab=not self.args.no_grab)
+        self.buttons.start()
+        self.last_input = time.time()
+        try:
+            self.scr.clear()
+            curses.curs_set(0)
+        except curses.error:
+            pass
+        # cage/sway bisa mengubah font konsol: pasang lagi font besar seperti pocotui-tty.
+        for font in ("/usr/share/consolefonts/ter-132n.psf.gz", "/usr/share/consolefonts/ter-v32n.psf.gz"):
+            if os.path.isfile(font) and shutil.which("setfont"):
+                sh(["setfont", font], timeout=3)
+                break
+
     def tick(self):
         now = time.time()
+        if self.kiosk_proc:
+            self.last_input = now                 # jangan matikan layar saat kiosk tampil
         if self.toast_msg and now > self.toast_msg[2]:
             self.toast_msg = None
         to = self.cfg["screen_timeout"]
@@ -5900,10 +5935,18 @@ class App:
                     ev = self.q.get_nowait()
                     if callable(ev):
                         ev()
-                    else:
+                    elif not self.kiosk_proc:
                         self.dispatch(ev)
             except queue.Empty:
                 pass
+            if self.kiosk_proc:
+                # Mode kiosk: layar milik browser; TUI hanya melayani kanal kontrol & otomasi.
+                self.tick()
+                if self.kiosk_proc.poll() is not None:
+                    self.finish_kiosk()
+                else:
+                    time.sleep(0.1)
+                continue
             ch = scr.getch()
             self.tick()
             if ch != -1 and self.display.blanked:
@@ -5936,6 +5979,13 @@ class App:
         scr.refresh()
 
     def shutdown(self):
+        proc = getattr(self, "kiosk_proc", None)
+        if proc and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
         if getattr(self, "control", None):
             self.control.close()
         self.upstream_monitor.stop_event.set()
