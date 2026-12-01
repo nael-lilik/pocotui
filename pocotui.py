@@ -5941,6 +5941,8 @@ def control_hid(app, request):
 
 def control_dispatch(app, request):
     cmd = request.get("cmd")
+    if cmd == "ping":                  # watchdog: dijawab thread utama = TUI tidak hang
+        return {"ok": True, "busy": app.busy}
     if cmd == "mg":
         return control_mg(app, request)
     if cmd == "pkg":
@@ -6746,6 +6748,10 @@ class App:
             self.gps_recorder.start()
         self.control = ControlServer(self)
         self.control.start()
+        try:
+            write_private(os.path.join(RUN, "tui.pid"), str(os.getpid()))   # untuk watchdog
+        except OSError:
+            pass
         # Proses ini sudah menjalankan kode terpasang terbaru: penanda restart lama tidak berlaku.
         try:
             os.unlink(restart_flag_path())

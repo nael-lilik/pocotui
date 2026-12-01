@@ -46,6 +46,8 @@ INITTAB=/etc/inittab
 UNIT=/etc/systemd/system/pocotui.service
 DASHBOARD_UNIT=/etc/systemd/system/pocotui-dashboard.service
 DASHBOARD_INIT=/etc/init.d/pocotui-dashboard
+WATCHDOG_UNIT=/etc/systemd/system/pocotui-watchdog.service
+WATCHDOG_INIT=/etc/init.d/pocotui-watchdog
 UPDATE_SERVICE=/etc/systemd/system/pocotui-update.service
 UPDATE_TIMER=/etc/systemd/system/pocotui-update.timer
 UPDATE_CRON_ALPINE=/etc/periodic/hourly/pocotui-update
@@ -71,9 +73,18 @@ if [ "$UNINSTALL" = 1 ]; then
     "$PREFIX/bin/dashboard_streamlit.py" "$PREFIX/bin/dashboard.html" \
     "$PREFIX/bin/pocotui-dashboard" "$PREFIX/bin/pocotui_dashboard.py" \
     "$PREFIX/bin/camera_stream.py" "$PREFIX/bin/captive_portal.py" "$PREFIX/bin/telegram-bot" \
-    "$PREFIX/bin/kiosk.py" "$PREFIX/bin/pocotui-kiosk" "$PREFIX/bin/usb_installer.py" "$PREFIX/bin/usb_hid.py" "$PREFIX/bin/multiguna.py" "$PREFIX/bin/pkgmgr.py" "$PREFIX/bin/maptiles.py" "$PREFIX/bin/mediaplayer.py" "$PREFIX/bin/smsutil.py" "$PREFIX/bin/devicecare.py" \
+    "$PREFIX/bin/kiosk.py" "$PREFIX/bin/pocotui-kiosk" "$PREFIX/bin/usb_installer.py" "$PREFIX/bin/usb_hid.py" "$PREFIX/bin/multiguna.py" "$PREFIX/bin/pkgmgr.py" "$PREFIX/bin/maptiles.py" "$PREFIX/bin/mediaplayer.py" "$PREFIX/bin/smsutil.py" "$PREFIX/bin/devicecare.py" "$PREFIX/bin/watchdog.py" \
     "$PREFIX/bin/pocotui_env.py"
   rm -f /root/.pocotui_dashboard_sessions.json
+  if [ -f "$WATCHDOG_UNIT" ]; then
+    systemctl disable --now pocotui-watchdog.service 2>/dev/null || true
+    rm -f "$WATCHDOG_UNIT"; systemctl daemon-reload 2>/dev/null || true
+  fi
+  if [ -f "$WATCHDOG_INIT" ]; then
+    rc-service pocotui-watchdog stop 2>/dev/null || true
+    rc-update del pocotui-watchdog default 2>/dev/null || true
+    rm -f "$WATCHDOG_INIT"
+  fi
   if [ -f "$DASHBOARD_UNIT" ]; then
     systemctl disable --now pocotui-dashboard.service 2>/dev/null || true
     rm -f "$DASHBOARD_UNIT"; systemctl daemon-reload 2>/dev/null || true
@@ -201,6 +212,7 @@ install -m 644 "$DIR/maptiles.py" "$PREFIX/bin/maptiles.py"
 install -m 644 "$DIR/mediaplayer.py" "$PREFIX/bin/mediaplayer.py"
 install -m 644 "$DIR/smsutil.py" "$PREFIX/bin/smsutil.py"
 install -m 644 "$DIR/devicecare.py" "$PREFIX/bin/devicecare.py"
+install -m 755 "$DIR/watchdog.py" "$PREFIX/bin/watchdog.py"
 mkdir -p /var/lib/pocotui/iso; chmod 755 /var/lib/pocotui/iso
 install -m 755 "$DIR/kiosk.py" "$PREFIX/bin/pocotui-kiosk"
 install -m 644 "$DIR/camera_stream.py" "$PREFIX/bin/camera_stream.py"
@@ -301,6 +313,53 @@ EOF
 else
   echo "    ! Streamlit belum terpasang; dashboard tidak dapat auto-start."
   echo "      Pasang Streamlit, lalu jalankan ulang installer untuk mengaktifkan service."
+fi
+
+# ---------------------------------------------------------------- watchdog
+# Pemantau hang: TUI (ping kanal kontrol), dashboard (health), bot Telegram (heartbeat).
+echo "[*] Watchdog (restart otomatis bila app hang)"
+if [ -d /run/systemd/system ] || { command -v systemctl >/dev/null 2>&1 && [ ! -f "$INITTAB" ]; }; then
+  cat > "$WATCHDOG_UNIT" <<EOF
+[Unit]
+Description=POCO-TUI watchdog (restart otomatis bila app hang)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/env python3 $PREFIX/bin/watchdog.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable pocotui-watchdog.service >/dev/null 2>&1 || true
+  systemctl restart pocotui-watchdog.service 2>/dev/null || true
+  echo "    systemd: pocotui-watchdog.service aktif"
+elif command -v rc-update >/dev/null 2>&1 && command -v rc-service >/dev/null 2>&1; then
+  cat > "$WATCHDOG_INIT" <<EOF
+#!/sbin/openrc-run
+name="POCO-TUI watchdog"
+description="Restart otomatis TUI/dashboard/bot bila hang"
+command="/usr/bin/env"
+command_args="python3 $PREFIX/bin/watchdog.py"
+output_log="/var/log/pocotui-watchdog.out"
+error_log="/var/log/pocotui-watchdog.out"
+supervisor="supervise-daemon"
+respawn_delay=10
+
+depend() {
+    need localmount
+    after bootmisc
+}
+EOF
+  chmod 755 "$WATCHDOG_INIT"
+  rc-update add pocotui-watchdog default >/dev/null 2>&1 || true
+  rc-service pocotui-watchdog restart >/dev/null 2>&1 || rc-service pocotui-watchdog start >/dev/null 2>&1 || true
+  echo "    OpenRC: pocotui-watchdog aktif (log: /var/log/pocotui-watchdog.log)"
+else
+  echo "    ! init system tidak dikenal; jalankan manual: python3 $PREFIX/bin/watchdog.py &"
 fi
 
 # ---------------------------------------------------------------- autostart

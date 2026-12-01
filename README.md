@@ -235,6 +235,19 @@ Menu > Multi-guna > **Perawatan & keamanan** (juga dashboard > Pengaturan > Mult
   `HOTSPOT ON`, `HOTSPOT OFF`, `LOKASI`, `REBOOT`, `BANTUAN`. Wajib PIN (TUI/dashboard atau `SMS_COMMAND_PIN` di `.env`),
   opsional dibatasi ke nomor pemilik (`SMS_OWNER`). Balasan lewat SMS; SMS berisi PIN dihapus dari modem.
 
+### Watchdog: restart otomatis bila hang
+
+Service `pocotui-watchdog` (dipasang & diaktifkan otomatis oleh `install.sh` dan update) memeriksa tiap 30 detik:
+
+| Komponen | Cara cek | Tindakan |
+|---|---|---|
+| TUI | `ping` lewat kanal kontrol, dijawab thread utama | 3x tidak menjawab (~90 dtk) → proses dihentikan, inittab/systemd menjalankannya lagi; hotspot tetap jalan dan diadopsi ulang |
+| Dashboard web | `/_stcore/health` | 3x gagal → service dashboard dimulai ulang |
+| Bot Telegram | heartbeat loop polling | > 3 menit tidak diperbarui atau proses mati → bot dijalankan ulang |
+
+Maksimal 3 restart per jam per komponen (cegah loop). Setiap tindakan dicatat di `/var/log/pocotui-watchdog.log` dan
+dikirim ke Telegram. TUI yang dijalankan manual dari SSH tidak dihentikan (tidak akan hidup lagi sendiri).
+
 ### Mode jam di kiosk
 
 Tab **🕒 Jam**: jam besar dengan detik, tanggal, cuaca saat ini (Open-Meteo, tanpa API key; lokasi dari GPS atau
