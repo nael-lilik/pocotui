@@ -942,7 +942,48 @@ def render_modem_tab():
         cols[1].metric("Teknologi", info.get("access tech", "—"))
         cols[2].metric("Sinyal", info.get("signal quality", "—").split(" ")[0])
         cols[3].metric("Operator", info.get("operator name", "—"))
-    st.markdown("**Inbox SMS**")
+    render_sms_panel("sms")
+
+
+def render_sms_compose(prefix, number=""):
+    with st.form(prefix + "-compose", clear_on_submit=True):
+        to = st.text_input("Nomor tujuan", placeholder="0812xxxxxxx atau +62812xxxxxxx",
+                           key=prefix + "-to")
+        text = st.text_area("Pesan", max_chars=900, height=110, key=prefix + "-text")
+        if st.form_submit_button("✉️  Kirim SMS", type="primary", use_container_width=True):
+            if not to.strip() or not text.strip():
+                st.error("Isi nomor dan pesan.")
+            else:
+                with st.spinner("Mengirim lewat modem…"):
+                    result = control({"cmd": "sms", "action": "send", "number": to, "text": text}, timeout=150)
+                if result.get("ok"):
+                    st.success("SMS terkirim ke %s." % result["number"])
+                else:
+                    st.error("Gagal: %s" % result.get("error", ""))
+
+
+def render_sms_panel(prefix):
+    """Inbox + tulis/balas + riwayat terkirim (dashboard & kiosk)."""
+    if st.session_state.pop(prefix + "-goto-compose", False):
+        st.session_state[prefix + "-tab"] = "✏️ Tulis"          # sebelum widget dibuat
+    tab = st.radio("SMS", ["📥 Inbox", "✏️ Tulis", "📤 Terkirim"], horizontal=True, key=prefix + "-tab",
+                   label_visibility="collapsed")
+    if tab == "✏️ Tulis":
+        reply = st.session_state.pop(prefix + "-reply", "")
+        if reply:
+            st.session_state[prefix + "-to"] = reply
+        render_sms_compose(prefix)
+        return
+    if tab == "📤 Terkirim":
+        sent = control({"cmd": "sms", "action": "sent"})
+        for item in sent.get("sent") or []:
+            st.markdown("%s **%s** · %s  \n%s" % ("✅" if item["ok"] else "❌", item["number"],
+                                                    item["time"][:16].replace("T", " "), item["text"]))
+            if item.get("error"):
+                st.caption(item["error"])
+        if not sent.get("sent"):
+            st.caption("Belum ada SMS terkirim.")
+        return
     sms = control({"cmd": "sms", "action": "list"}, timeout=40)
     if not sms.get("ok"):
         st.warning("Gagal membaca SMS: %s" % sms.get("error", ""))
@@ -955,11 +996,16 @@ def render_modem_tab():
                                message.get("timestamp", "")[:16].replace("T", " "))
         with st.expander(title):
             st.write(message.get("text") or "(pesan kosong)")
-            c1, c2 = st.columns(2)
-            if message.get("unread") and c1.button("Tandai sudah dibaca", key="read-" + message["path"]):
+            c1, c2, c3 = st.columns(3)
+            if message.get("unread") and c1.button("Sudah dibaca", key=prefix + "read-" + message["path"]):
                 control({"cmd": "sms", "action": "read", "path": message["path"]})
                 st.rerun()
-            if c2.button("Hapus SMS", key="del-" + message["path"]):
+            if c2.button("Balas", key=prefix + "reply-" + message["path"]):
+                control({"cmd": "sms", "action": "read", "path": message["path"]})
+                st.session_state[prefix + "-reply"] = message["number"]
+                st.session_state[prefix + "-goto-compose"] = True
+                st.rerun()
+            if c3.button("Hapus", key=prefix + "del-" + message["path"]):
                 show_result(control({"cmd": "sms", "action": "delete", "path": message["path"]}, timeout=20),
                             "SMS dihapus.")
                 st.rerun()
@@ -1440,7 +1486,7 @@ def render_kiosk_live():
             for c in clients[:8]), unsafe_allow_html=True)
 
 
-KIOSK_PAGES = ["🏠 Beranda", "🎬 Media", "📷 Kamera", "🗺️ Peta", "📶 WiFi", "👥 Klien", "🔆 Layar & daya", "🔌 USB", "📦 Paket",
+KIOSK_PAGES = ["🏠 Beranda", "✉️ SMS", "🎬 Media", "📷 Kamera", "🗺️ Peta", "📶 WiFi", "👥 Klien", "🔆 Layar & daya", "🔌 USB", "📦 Paket",
                "💻 Terminal"]
 
 
@@ -1927,6 +1973,8 @@ def render_kiosk():
         render_kiosk_map()
     elif page == "🎬 Media":
         render_kiosk_media()
+    elif page == "✉️ SMS":
+        render_sms_panel("k-sms")
     else:
         status = control({"cmd": "status"})
         if not status.get("ok"):

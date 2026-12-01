@@ -222,6 +222,13 @@ untuk root pakai `sudo`/`doas` setelah login. `ttyd` dipasang bersama paket kios
   sekitar** mengunduh area 1/2/5 km (maks. 400 tile) untuk perjalanan tanpa sinyal. Opsi `.env`: `MAP_TILE_URL`,
   `MAP_ONLINE=0` (hanya cache), `MAP_CACHE_MB` (default 300), `MAP_TILE_DIR`.
 
+### SMS: terima & kirim
+
+Inbox, **tulis SMS baru**, **balas**, dan riwayat **terkirim** tersedia di TUI (Menu > Inbox SMS), dashboard web
+(Pengaturan > SMS & LTE), tab **✉️ SMS** di kiosk, dan bot Telegram (`/sms`, `/sendsms <nomor> <pesan>`). Nomor lokal
+`08…` otomatis diubah ke `+62…`. Bila notifikasi Telegram aktif (Multi-guna), **SMS masuk diteruskan ke Telegram**.
+Pengiriman memakai ModemManager (`mmcli`) dan pulsa SIM.
+
 ### Media player di kiosk
 
 Tab **🎬 Media**: putar **video** (MP4/WebM/MKV), **musik** dengan playlist (lanjut otomatis, acak, ⏮/⏭), lihat **foto**,
