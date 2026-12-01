@@ -170,7 +170,7 @@ membangunkan layar. Lewat SSH/keyboard: panah atau `j/k`, Enter, Esc/`q`.
 | Inbox SMS | SMS masuk di modem (jumlah pesan baru tampil di menu), baca, hapus |
 | Jaringan | Interface upstream, wizard upstream Wi-Fi, LTE backup, NAT, DNS klien, subnet, tes ping, daftar interface |
 | Pengaturan > Hotspot / WiFi | SSID, sandi, band/channel, negara, maks klien, Mode AP, kunci BSSID, **captive portal** |
-| Pengaturan > Tampilan & daya | Kecerahan, timeout layar, tema, ASCII/Unicode, profil CPU |
+| Pengaturan > Tampilan & daya | Kecerahan, timeout layar, tema, ASCII/Unicode, interval data, **margin atas** (default 2 baris), profil CPU |
 | Monitoring & layanan | Snort, Suricata, LTE, GPS (peta terminal penuh + zoom), web dashboard, webcam |
 | Log | Log aplikasi dan layanan |
 | Sistem | Hotspot otomatis, AP idle, shutdown baterai, eco otomatis, info perangkat, **update POCO-TUI**, **mode kiosk**, keluar, reboot, matikan, reset |

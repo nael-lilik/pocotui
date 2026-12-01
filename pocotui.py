@@ -700,6 +700,7 @@ DEFAULTS = dict(
     wifi_lock_bssid=True, idle_hotspot_timeout=1800, low_battery_shutdown=True,
     cpu_profile="balanced", auto_eco_battery=True,
     captive_portal=False,
+    top_margin=2,                       # baris kosong di atas layar TUI (sebelumnya tetap 12)
     camera_user="", camera_password="",  # kosong = pakai CAMERA_USER/CAMERA_PASSWORD di .env
 )
 
@@ -4124,6 +4125,7 @@ def blocked_menu(app):
 DNS_PRESETS = [("Cloudflare 1.1.1.1", ["1.1.1.1", "1.0.0.1"]), ("Google 8.8.8.8", ["8.8.8.8", "8.8.4.4"]),
                ("Quad9 9.9.9.9", ["9.9.9.9", "149.112.112.112"]),
                ("AdGuard (blokir iklan)", ["94.140.14.14", "94.140.15.15"])]
+TOP_MARGINS = [0, 1, 2, 4, 6, 8, 12]
 SUBNETS = ["192.168.50.0/24", "10.42.0.0/24", "172.20.0.0/24", "192.168.100.0/24",
            "10.200.0.0/24", "172.31.0.0/24", "192.168.200.0/24", "10.240.0.0/24"]
 
@@ -4242,6 +4244,10 @@ def display_menu(app):
     def pick_ref(a):
         a.push(chooser(a, "Interval data", [("1 detik", 1), ("2 detik", 2), ("5 detik", 5)], a.cfg["refresh"], lambda v: set_cfg(a, "refresh", v, False)))
 
+    def pick_margin(a):
+        a.push(chooser(a, "Margin atas", [("%d baris" % n, n) for n in TOP_MARGINS],
+                       a.cfg["top_margin"], lambda v: set_cfg(a, "top_margin", v, False)))
+
     def tog_ascii(a):
         set_cfg(a, "ascii", not a.cfg["ascii"], False)
         a.set_symbols()
@@ -4258,6 +4264,7 @@ def display_menu(app):
         Item("Tema warna", pick_theme, value=lambda a: a.cfg["theme"]),
         Item("Karakter", tog_ascii, value=lambda a: "ASCII" if a.cfg["ascii"] else "Unicode"),
         Item("Interval data", pick_ref, value=lambda a: "%ds" % a.cfg["refresh"]),
+        Item("Margin atas", pick_margin, value=lambda a: "%d baris" % a.cfg["top_margin"]),
     ])
 
 
@@ -4405,6 +4412,7 @@ CONTROL_SETTINGS = {
     "brightness": (_choice([5, 10, 20, 40, 60, 80, 100]), False,
                    lambda app, v: app.display.set_pct(v)),
     "screen_timeout": (_choice([0, 15, 30, 60, 120, 300]), False, None),
+    "top_margin": (_choice([0, 1, 2, 4, 6, 8, 12]), False, None),
     "theme": (_choice(None), False, lambda app, v: app.init_colors()),   # diisi setelah THEMES
     "camera_user": (_text(lambda t: val_camera_user(t)), False, None),
     "camera_password": (_text(lambda t: val_camera_password(t)), False, None),
@@ -4433,6 +4441,7 @@ def control_status(app):
             "upstream": ["auto"] + [n for n in list_ifaces() if n != app.hs.ap],
             "themes": list(THEMES), "brightness": [5, 10, 20, 40, 60, 80, 100],
             "screen_timeout": [0, 15, 30, 60, 120, 300], "idle_hotspot_timeout": [0, 1800],
+            "top_margin": TOP_MARGINS,
             "cpu_profile": ["eco", "balanced", "performance"],
         },
     }
@@ -4802,7 +4811,6 @@ class App:
                                     and not os.path.isfile(cpu_state_path) else None)
         self.cpu_profile_pending = None
         self.cpu_profile_retry_after = 0.0
-        self.top_margin = 12
         self.scr = None
         self.set_symbols()
 
@@ -4816,7 +4824,7 @@ class App:
     def margin(self):
         """Baris kosong di atas layar; dikurangi pada terminal pendek (sisakan >= 10 baris)."""
         h = self.scr.getmaxyx()[0]
-        return max(0, min(self.top_margin, h - 10))
+        return max(0, min(self.cfg["top_margin"], h - 10))
 
     def size(self):
         # Ukuran logis (tanpa margin atas): semua layar menggambar dalam ruang ini,
