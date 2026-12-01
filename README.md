@@ -39,7 +39,7 @@ sentuh yang rusak atau tidak terbaca.
 | Dashboard web | Streamlit read-only, login + HTTPS untuk akses jaringan, **mode kiosk** layar penuh di HP |
 | Captive portal | Klien harus login/setuju dulu sebelum mendapat internet |
 | Modem | Inbox SMS di TUI (baca/hapus, penanda pesan baru), status LTE |
-| USB | HP sebagai flashdisk/CD-ROM berisi ISO (installer disk), ISO bisa diunduh lewat bot Telegram |
+| USB | HP sebagai flashdisk/CD-ROM berisi ISO (installer disk) dan sebagai keyboard & mouse USB; ISO bisa diunduh lewat bot Telegram |
 | Monitoring | Snort/Suricata, GPS + peta jejak lokal, penyimpanan GPS ke Redis, webcam MJPEG |
 | Bot Telegram | Status perangkat baca-saja, jawab pertanyaan umum tanpa LLM, LLM opsional |
 | Pemeliharaan | Wizard `setup.sh`, `install.sh --update`, auto-update dari Git tiap jam |
@@ -279,6 +279,21 @@ belum ada, POCO-TUI membuat gadget sendiri. Butuh kernel dengan `libcomposite` d
 `/iso hapus <nama.iso>`. Unduhan disimpan sebagai `.part` dan baru dipindahkan bila lengkap (dan
 checksum cocok); ruang kosong diperiksa sebelum mulai.
 
+### Keyboard & mouse USB
+
+HP bisa tampil di PC sebagai **keyboard dan mouse USB** standar (HID boot protocol: berfungsi tanpa driver,
+termasuk di BIOS/UEFI), memakai USB gadget yang sama dengan USB installer (keduanya bisa aktif bersamaan).
+
+- **Aktifkan**: Menu **Keyboard & mouse USB** di TUI, atau dashboard web > Pengaturan > Keyboard & mouse.
+- **Dashboard web**: ketik teks (opsional tekan Enter), tombol khusus (Esc, Tab, Enter, panah, F2/F8/F10/F11/F12,
+  Ctrl+Alt+Del, Alt+Tab, Alt+F4, Win, ...), kombinasi bebas (`ctrl+shift+esc`, `win+r`), mouse dengan tombol
+  arah + langkah, klik kiri/kanan/ganda, dan scroll.
+- **TUI**: ketik teks dengan tombol HP dan tombol cepat (Enter, Esc, Ctrl+Alt+Del, panah, F2, F12, Del).
+- **Bot Telegram**: `/type <teks>`, `/key <kombinasi>`, `/mouse <dx> <dy>`, `/mouse click [right] [double]`.
+
+Teks dikirim dengan tata letak keyboard US; karakter di luar tata letak itu ditolak. Jaringan USB (SSH lewat
+kabel) putus sebentar saat fitur ini diaktifkan/dimatikan.
+
 ### Captive portal
 
 Pengaturan > Hotspot / WiFi > **Captive portal** membuat klien harus login dulu sebelum mendapat internet.
@@ -297,13 +312,21 @@ Isi `TELEGRAM_BOT_TOKEN` dan `TELEGRAM_CHAT_ID`, lalu jalankan `sudo telegram-bo
 `python3 telegram_bot.py` dari source). Bot hanya menerima perintah dari chat pribadi pemilik; untuk grup,
 atur `TELEGRAM_ALLOWED_USER_ID`.
 
+**Menu tombol (inline keyboard)**: kirim `/menu` (atau `/start`) untuk menu bertombol: Status, Klien, LTE, SMS,
+ISO, Keyboard & mouse (Esc/Tab/Enter, panah, Ctrl+Alt+Del, F2/F8/F10/F12, gerak & klik mouse), Scan WiFi,
+Container, mode LLM, dan Bantuan. Tombol keyboard/mouse dan LLM membalas dengan notifikasi singkat agar chat
+tidak penuh; hasil lain dikirim sebagai pesan dengan tombol **☰ Menu**. Tombol hanya menjalankan perintah yang
+ada di menu, dengan pemeriksaan izin yang sama seperti pesan teks. Daftar perintah juga muncul di menu "/" Telegram.
+
 | Perintah | Fungsi |
 |---|---|
+| `/menu` | Menu tombol |
 | `/status` | Baterai, suhu, load, RAM, IP, internet |
 | `/hotspot clients` | Klien yang terhubung |
 | `/lte`, `/sms` | Status modem, daftar SMS |
 | `/wifiscan`, `/btscan`, `/blescan` | Pindai WiFi / Bluetooth |
 | `/containers`, `/docker ps [-a] \| images \| stats --no-stream` | Container (baca-saja) |
+| `/type <teks>`, `/key <tombol>`, `/mouse <dx> <dy>` / `/mouse click [right] [double]` | Kendalikan PC lewat keyboard & mouse USB |
 | `/iso <url> [nama.iso] [sha256]` | Unduh ISO ke HP untuk USB installer; `/iso list`, `status`, `batal`, `hapus` |
 | `/ask <pertanyaan>` | Tanya (lokal dulu bila LLM mati) |
 | `/llm [on\|off\|auto]` | Lihat/ubah mode LLM sampai bot dimulai ulang |
