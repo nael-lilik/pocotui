@@ -248,6 +248,13 @@ menampilkan tombol **Pasang libcamera**. Di dashboard (Webcam) dan kiosk (📷 K
 **⇋ Cermin**, dan **🎛️ Atur gambar**: rotasi, resolusi (320x240 s.d. 1920x1080), backend, kecerahan, kontras, dan
 saturasi. Perubahan langsung diterapkan (kamera dimulai ulang). Juga tersedia di TUI (Webcam: Rotasi, Resolusi, Backend).
 
+**Kamera depan/belakang, FPS, kualitas**: di Atur gambar (daftar kamera dari `cam -l`, paket `libcamera-tools`).
+
+**Mode CCTV (deteksi gerakan)** — dashboard Webcam / kiosk 📷 Kamera / Telegram `/cctv on|off`: kamera tetap menyala,
+frame dibandingkan dengan latar (Pillow, 64x48); setiap gerakan difoto, disimpan di `/var/lib/pocotui/cctv/TANGGAL/`
+(7 hari, maks. 500 MB) dan dikirim ke Telegram (jeda 60 detik). Sensitivitas rendah/sedang/tinggi; galeri rekaman di
+dashboard/kiosk, `/rekaman` mengirim foto terakhir. Mode CCTV menyala lagi otomatis setelah reboot. Lebih boros baterai.
+
 Mengganti user/sandi webcam (TUI atau dashboard) langsung memulai ulang server kamera yang sedang berjalan, jadi sandi
 baru langsung berlaku. Login langsung ke port kamera (`http://IP-HP:8090`) hanya bisa dari perangkat lain bila
 `CAMERA_HOST` diatur ke alamat jaringan beserta `CAMERA_TLS_CERT`/`CAMERA_TLS_KEY`; tanpa itu server kamera hanya di

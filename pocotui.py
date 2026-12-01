@@ -733,7 +733,14 @@ DEFAULTS = dict(
     camera_brightness=0,                # -100..100
     camera_contrast=100,                # persen
     camera_saturation=100,              # persen
+    camera_name="",                     # id kamera libcamera; kosong = bawaan
+    camera_fps=8,
+    camera_quality="sedang",            # tinggi | sedang | hemat
+    cctv_motion=False,                  # mode CCTV: deteksi gerakan (kamera tetap menyala)
+    cctv_sensitivity="sedang",          # rendah | sedang | tinggi
+    cctv_notify=True,                   # kirim foto gerakan ke Telegram
 )
+CAMERA_QUALITY = {"tinggi": 4, "sedang": 8, "hemat": 14}
 CAMERA_RESOLUTIONS = ["320x240", "640x480", "800x600", "1280x720", "1920x1080"]
 CAMERA_LEVELS = list(range(0, 201, 10))
 QUOTA_CHOICES = [0, 5, 10, 20, 30, 50, 100, 200]
@@ -3956,7 +3963,12 @@ def camera_start(a):
         width, height = c["camera_resolution"].split("x")
         env.update(CAMERA_ROTATE=str(c["camera_rotate"]), CAMERA_HFLIP="1" if c["camera_hflip"] else "0",
                    CAMERA_WIDTH=width, CAMERA_HEIGHT=height, CAMERA_BRIGHTNESS=str(c["camera_brightness"]),
-                   CAMERA_CONTRAST=str(c["camera_contrast"]), CAMERA_SATURATION=str(c["camera_saturation"]))
+                   CAMERA_CONTRAST=str(c["camera_contrast"]), CAMERA_SATURATION=str(c["camera_saturation"]),
+                   CAMERA_FPS=str(c["camera_fps"]), CAMERA_QUALITY=str(CAMERA_QUALITY.get(c["camera_quality"], 8)),
+                   CAMERA_MOTION="1" if c["cctv_motion"] else "0", CCTV_SENSITIVITY=c["cctv_sensitivity"],
+                   CCTV_NOTIFY="1" if c["cctv_notify"] else "0")
+        if c["camera_name"]:
+            env["CAMERA_LIBCAMERA_NAME"] = c["camera_name"]
         with open(os.path.join(RUN, "camera.log"), "a", encoding="utf-8") as log_file:
             process = subprocess.Popen(
                 [sys.executable, script], stdin=subprocess.DEVNULL,
@@ -4241,9 +4253,10 @@ DEPENDENCIES = {
                   "cmds": [["streamlit"]], "apk": ["py3-pip"], "apt": ["python3-pip"],
                   "pip": ["streamlit"]},
     "camera": {"label": "webcam", "cmds": [["ffmpeg"], ["gst-launch-1.0"]],
-               "apk": ["ffmpeg", "gstreamer-tools", "gst-plugins-base", "gst-plugins-good", "libcamera-gstreamer"],
+               "apk": ["ffmpeg", "gstreamer-tools", "gst-plugins-base", "gst-plugins-good", "libcamera-gstreamer",
+                       "libcamera-tools", "py3-pillow"],
                "apt": ["ffmpeg", "gstreamer1.0-tools", "gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good",
-                       "gstreamer1.0-libcamera"]},
+                       "gstreamer1.0-libcamera", "libcamera-tools", "python3-pil"]},
     "qr": {"label": "kode QR", "cmds": [["qrencode"]], "apk": ["libqrencode-tools"], "apt": ["qrencode"]},
     "snort": {"label": "Snort", "cmds": [["snort"]], "apk": ["snort"], "apt": ["snort"]},
     "suricata": {"label": "Suricata", "cmds": [["suricata"]], "apk": ["suricata"], "apt": ["suricata"]},
@@ -4990,6 +5003,27 @@ def control_device(app, request):
     return {"ok": True}
 
 
+def cctv_apply(app, enabled):
+    """Mode CCTV butuh server kamera berjalan terus: nyalakan bila mati, mulai ulang bila menyala."""
+    if camera_pid():
+        camera_restart_later(app)
+    elif enabled:
+        app.post(lambda: camera_start(app))
+
+
+def list_cameras():
+    """Kamera libcamera: [(id, label)] dari `cam -l` (libcamera-tools)."""
+    if not which("cam"):
+        return []
+    rc, out = sh(["cam", "-l"], timeout=15)
+    cams = []
+    for line in out.splitlines():
+        m = re.match(r"\s*\d+:\s*(.*?)\s*\((.+)\)\s*$", line)
+        if m:
+            cams.append((m.group(2), m.group(1) or m.group(2)))
+    return cams
+
+
 def camera_restart_later(app):
     """Kredensial berubah: server kamera yang berjalan dimulai ulang sekali (kredensial dibaca saat start)."""
     if getattr(app, "_camera_restart_pending", False) or not camera_pid():
@@ -5037,10 +5071,21 @@ def control_camera(app, request):
         app.post(lambda: app.job("Memasang libcamera", lambda: install_deps("camera"),
                                  then=lambda _: (camera_restart_later(app), app.toast("libcamera terpasang", "good"))))
         return {"ok": True}
+    if action == "events":
+        import cctv
+        return {"ok": True, "events": cctv.events(limit=int(request.get("limit", 24) or 24))}
+    if action == "clear_events":
+        import cctv
+        shutil.rmtree(cctv.CCTV_DIR, ignore_errors=True)
+        return {"ok": True}
     if action == "settings":
         return {"ok": True, "settings": {k: app.cfg[k] for k in (
             "camera_backend", "camera_rotate", "camera_hflip", "camera_resolution", "camera_brightness",
-            "camera_contrast", "camera_saturation")}, "resolutions": CAMERA_RESOLUTIONS,
+            "camera_contrast", "camera_saturation", "camera_name", "camera_fps", "camera_quality",
+            "cctv_motion", "cctv_sensitivity", "cctv_notify")}, "resolutions": CAMERA_RESOLUTIONS,
+            "cameras": list_cameras() if not app.demo else [("/demo/back", "Kamera belakang (demo)"),
+                                                             ("/demo/front", "Kamera depan (demo)")],
+            "pillow": __import__("cctv").pillow() is not None,
             "libcamera": app.demo or (bool(which("gst-inspect-1.0")) and sh(
                 ["gst-inspect-1.0", "libcamerasrc"], timeout=10)[0] == 0)}
     return {"ok": True, "running": bool(camera_pid()), "port": int(os.environ.get("CAMERA_PORT", "8090")),
@@ -5703,6 +5748,13 @@ CONTROL_SETTINGS = {
     "camera_brightness": (_choice(list(range(-100, 101, 10))), False, lambda app, v: camera_restart_later(app)),
     "camera_contrast": (_choice(CAMERA_LEVELS), False, lambda app, v: camera_restart_later(app)),
     "camera_saturation": (_choice(CAMERA_LEVELS), False, lambda app, v: camera_restart_later(app)),
+    "camera_name": (_text(lambda t: None if re.fullmatch(r"[\w/@.,:\-]{0,120}", t or "") else "id kamera tidak valid"),
+                    False, lambda app, v: camera_restart_later(app)),
+    "camera_fps": (_choice([3, 5, 8, 10, 15]), False, lambda app, v: camera_restart_later(app)),
+    "camera_quality": (_choice(list(CAMERA_QUALITY)), False, lambda app, v: camera_restart_later(app)),
+    "cctv_motion": (_boolean, False, lambda app, v: cctv_apply(app, v)),
+    "cctv_sensitivity": (_choice(["rendah", "sedang", "tinggi"]), False, lambda app, v: camera_restart_later(app)),
+    "cctv_notify": (_boolean, False, lambda app, v: camera_restart_later(app)),
     "sms_commands": (_boolean, False, None),
     "sms_pin": (_text(lambda t: None if not t or re.fullmatch(r"[0-9]{4,8}", t) else "PIN 4-8 angka"), False, None),
     "sms_owner": (_text(lambda t: None if not t or re.fullmatch(r"[0-9+ ,]{6,80}", t) else "nomor tidak valid"),
@@ -6885,6 +6937,8 @@ class App:
             self.log("Tombol evdev tidak ditemukan - pakai keyboard")
         if self.cfg["autostart"] and self.hs.state == "off":
             start_hotspot(self)
+        if self.cfg["cctv_motion"] and not self.demo and not camera_pid():
+            self.post(lambda: camera_start(self))      # mode CCTV bertahan setelah reboot
         if (self.cfg["cpu_profile"] != "balanced"
                 or os.path.isfile(os.path.join(RUN, "cpu-policy-original.json"))):
             self.request_cpu_profile(self.cfg["cpu_profile"], reason="profil tersimpan")
