@@ -1470,6 +1470,9 @@ KIOSK_CSS = """
   label[data-testid="stRadioOption"] > div > div:first-child { display: none; }   /* sembunyikan bulatan radio */
   [data-testid="stWidgetLabel"] p, [data-testid="stCheckbox"] label p { color: #c9d8e4; font-size: 1.05rem; }
   input, textarea { font-size: 1.15rem !important; }
+  /* Kiosk: kolom tetap sejajar di layar HP (Streamlit menumpuk kolom di bawah 640px) */
+  div[data-testid="stHorizontalBlock"] { flex-wrap: nowrap !important; gap: 8px !important; }
+  div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] { min-width: 0 !important; }
   .k-links { display:grid; grid-template-columns: repeat(4, 1fr); gap:10px; }
   .k-link { display:flex; flex-direction:column; align-items:center; gap:6px; padding:14px 4px;
             border-radius:14px; background:#0c1926; border:1px solid #1d3448; color:#e6f0f7 !important;
@@ -2192,16 +2195,40 @@ def render_volume(prefix):
     if not audio.get("ok"):
         st.caption("🔇 Volume: %s" % audio.get("error", "tidak tersedia"))
         return
-    c1, c2 = st.columns([4, 1])
-    volume = c1.slider("🔊 Volume", 0, 100, int(audio.get("volume") or 0), step=5, key=prefix + "-vol-%s" % audio.get("volume"))
-    if volume != audio.get("volume"):
-        control({"cmd": "audio", "volume": volume})
-        st.rerun()
     muted = audio.get("muted")
-    if c2.button("🔈 Bunyikan" if muted else "🔇 Bisu", key=prefix + "-mute", use_container_width=True):
+    volume_now = int(audio.get("volume") or 0)
+    c1, c2, c3 = st.columns(3)
+    if c1.button("🔉  −10", key=prefix + "-down", use_container_width=True):
+        control({"cmd": "audio", "delta": -10})
+        st.rerun()
+    if c2.button("🔈 Bunyikan" if muted else "🔇 Bisu", key=prefix + "-mute", use_container_width=True,
+                 type="primary" if muted else "secondary"):
         control({"cmd": "audio", "mute": not muted})
         st.rerun()
-    st.caption("Audio: %s%s" % (audio.get("backend", "?"), " · BISU" if muted else ""))
+    if c3.button("🔊  +10", key=prefix + "-up", use_container_width=True):
+        control({"cmd": "audio", "delta": 10})
+        st.rerun()
+    volume = st.slider("Volume %d%%%s" % (volume_now, " (bisu)" if muted else ""), 0, 100, volume_now, step=5,
+                       key=prefix + "-vol-%s" % volume_now)
+    if volume != volume_now:
+        control({"cmd": "audio", "volume": volume})
+        st.rerun()
+    outs = control({"cmd": "audio", "outputs": True}, timeout=20).get("outputs") or []
+    if len(outs) > 1:
+        ids = [o["id"] for o in outs]
+        labels = {o["id"]: o["label"] for o in outs}
+        active = next((o["id"] for o in outs if o.get("active")), ids[0])
+        pick = st.radio("Output suara", ids, index=ids.index(active), horizontal=True,
+                        format_func=lambda i: labels.get(i, i), key=prefix + "-out-%s" % active)
+        if pick != active:
+            result = control({"cmd": "audio", "output": pick}, timeout=20)
+            if not result.get("ok"):
+                st.error(result.get("error", "gagal memilih output"))
+            else:
+                st.rerun()
+    elif outs:
+        st.caption("Output: %s" % outs[0]["label"])
+    st.caption("Audio: %s" % audio.get("backend", "?"))
 
 
 def render_kiosk_device(status, busy):
@@ -2331,6 +2358,8 @@ def render_kiosk():
     page = st.radio("Halaman", KIOSK_PAGES, horizontal=True, key="k-page", label_visibility="collapsed")
     if page == KIOSK_PAGES[0]:
         render_kiosk_live()
+        st.markdown('<div class="k-section">Suara</div>', unsafe_allow_html=True)
+        render_volume("k-home")
         render_web_links()
         render_kiosk_join()
     elif page == "💻 Terminal":

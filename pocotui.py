@@ -6194,10 +6194,26 @@ def control_hid(app, request):
 def control_dispatch(app, request):
     cmd = request.get("cmd")
     if cmd == "audio":
+        if request.get("outputs") or request.get("output"):
+            if app.demo:
+                demo = getattr(app, "_demo_output", "port:demo:speaker")
+                if request.get("output"):
+                    demo = app._demo_output = request["output"]
+                return {"ok": True, "outputs": [
+                    {"id": "port:demo:speaker", "label": "🔊 Speaker — Speaker", "active": demo.endswith("speaker")},
+                    {"id": "port:demo:headphones", "label": "🎧 Headphone — Headphones",
+                     "active": demo.endswith("headphones")},
+                    {"id": "port:demo:earpiece", "label": "📞 Earpiece — Earpiece", "active": demo.endswith("earpiece")}]}
+            if request.get("output"):
+                result = audioctl.set_output(request["output"])
+                return result if not result.get("ok") else dict(result, ok=True)
+            return {"ok": True, "outputs": audioctl.outputs()}
         if app.demo:
             st = getattr(app, "_demo_audio", {"ok": True, "volume": 60, "muted": False, "backend": "demo"})
             if request.get("volume") is not None:
                 st = dict(st, volume=max(0, min(100, int(request["volume"]))), muted=False)
+            if request.get("delta") is not None:
+                st = dict(st, volume=max(0, min(100, st["volume"] + int(request["delta"]))), muted=False)
             if request.get("mute") is not None:
                 st = dict(st, muted=bool(request["mute"]))
             app._demo_audio = st
