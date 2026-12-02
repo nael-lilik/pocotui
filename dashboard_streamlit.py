@@ -1470,6 +1470,12 @@ KIOSK_CSS = """
   label[data-testid="stRadioOption"] > div > div:first-child { display: none; }   /* sembunyikan bulatan radio */
   [data-testid="stWidgetLabel"] p, [data-testid="stCheckbox"] label p { color: #c9d8e4; font-size: 1.05rem; }
   input, textarea { font-size: 1.15rem !important; }
+  .k-links { display:grid; grid-template-columns: repeat(4, 1fr); gap:10px; }
+  .k-link { display:flex; flex-direction:column; align-items:center; gap:6px; padding:14px 4px;
+            border-radius:14px; background:#0c1926; border:1px solid #1d3448; color:#e6f0f7 !important;
+            text-decoration:none !important; font-size:.95rem; font-weight:600; text-align:center; }
+  .k-link span { font-size:1.9rem; }
+  .k-link:active { background:#12324a; }
   .k-chips { display:flex; flex-wrap:wrap; gap:10px; justify-content:center; margin-top:8px; }
   .k-chips span { background:#0c1926; border:1px solid #1d3448; border-radius:999px; padding:10px 18px;
                   font-size:1.35rem; color:#e6f0f7; }
@@ -2262,11 +2268,56 @@ def render_kiosk_join():
             st.caption("WiFi terbuka (tanpa kata sandi).")
 
 
+LINK_ICONS = {"youtube": "▶️", "google": "🔎", "whatsapp": "💬", "maps": "🗺️", "spotify": "🎧", "gmail": "✉️",
+              "wikipedia": "📚", "netflix": "🎬", "facebook": "📘", "instagram": "📸", "tiktok": "🎵",
+              "twitter": "🐦", "x": "✖️", "telegram": "✈️", "chatgpt": "🤖", "claude": "✳️", "berita": "📰"}
+
+
+def render_web_links():
+    """Pintasan aplikasi web (YouTube, dll). Di kiosk terbuka sebagai tab; VOL- menutup & kembali."""
+    import html
+    import json as _json
+    status = control({"cmd": "status"})
+    links = (status.get("config") or {}).get("web_links")
+    if links is None:
+        return
+    st.markdown('<div class="k-section">Aplikasi web</div>', unsafe_allow_html=True)
+    tiles = "".join(
+        '<a class="k-link" href="%s" target="_blank" rel="noopener noreferrer"><span>%s</span>%s</a>' % (
+            html.escape(url, quote=True), LINK_ICONS.get(name.lower(), "🌐"), html.escape(name))
+        for name, url in links)
+    st.markdown('<div class="k-links">%s</div>' % tiles, unsafe_allow_html=True)
+    st.caption("Di layar HP situs terbuka sebagai tab: ketuk tab di atas untuk berpindah, VOL− untuk menutup.")
+    with st.expander("✏️ Kelola pintasan"):
+        for i, (name, url) in enumerate(links):
+            c1, c2 = st.columns([4, 1])
+            c1.markdown("**%s** · %s" % (html.escape(name), html.escape(url)))
+            if c2.button("Hapus", key="link-del-%d" % i, use_container_width=True):
+                show_result(control({"cmd": "set", "values": {"web_links": links[:i] + links[i + 1:]}}),
+                            "Pintasan dihapus.")
+                st.rerun()
+        with st.form("link-add", clear_on_submit=True):
+            c1, c2 = st.columns([1, 2])
+            name = c1.text_input("Nama", max_chars=24, placeholder="mis. TikTok")
+            url = c2.text_input("Alamat", placeholder="https://www.tiktok.com")
+            if st.form_submit_button("➕ Tambah", use_container_width=True) and name and url:
+                url = url.strip()
+                if not url.startswith(("http://", "https://")):
+                    url = "https://" + url
+                show_result(control({"cmd": "set", "values": {"web_links": links + [[name.strip(), url]]}}),
+                            "Pintasan ditambahkan.")
+                st.rerun()
+        flashed = st.session_state.pop("settings_flash", None)
+        if flashed:
+            getattr(st, flashed[0])(flashed[1])
+
+
 def render_kiosk():
     st.markdown(KIOSK_CSS, unsafe_allow_html=True)
     page = st.radio("Halaman", KIOSK_PAGES, horizontal=True, key="k-page", label_visibility="collapsed")
     if page == KIOSK_PAGES[0]:
         render_kiosk_live()
+        render_web_links()
         render_kiosk_join()
     elif page == "💻 Terminal":
         render_kiosk_terminal()

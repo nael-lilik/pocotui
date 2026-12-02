@@ -782,6 +782,12 @@ DEFAULTS = dict(
     cctv_motion=False,                  # mode CCTV: deteksi gerakan (kamera tetap menyala)
     cctv_sensitivity="sedang",          # rendah | sedang | tinggi
     cctv_notify=True,                   # kirim foto gerakan ke Telegram
+    web_links=[                         # pintasan aplikasi web di Beranda kiosk: [nama, url]
+        ["YouTube", "https://m.youtube.com"], ["Google", "https://www.google.com"],
+        ["WhatsApp", "https://web.whatsapp.com"], ["Maps", "https://www.google.com/maps"],
+        ["Spotify", "https://open.spotify.com"], ["Gmail", "https://mail.google.com"],
+        ["Wikipedia", "https://id.wikipedia.org"], ["Netflix", "https://www.netflix.com"],
+    ],
 )
 CAMERA_QUALITY = {"tinggi": 4, "sedang": 8, "hemat": 14}
 CAMERA_RESOLUTIONS = ["320x240", "640x480", "800x600", "1280x720", "1920x1080"]
@@ -5708,6 +5714,23 @@ def _choice(options):
     return check
 
 
+def _web_links(value):
+    """[[nama, url], ...]: maks 24, nama 1-24 karakter, url http(s) tanpa spasi/kutip."""
+    if not isinstance(value, list) or len(value) > 24:
+        return None, "maksimal 24 pintasan"
+    clean = []
+    for item in value:
+        if not (isinstance(item, (list, tuple)) and len(item) == 2 and all(isinstance(x, str) for x in item)):
+            return None, "format pintasan tidak valid"
+        name, url = item[0].strip(), item[1].strip()
+        if not 1 <= len(name) <= 24 or any(ch in name for ch in "<>\"'"):
+            return None, "nama pintasan 1-24 karakter (tanpa < > \" ')"
+        if not re.fullmatch(r"https?://[^\s\"'<>]{3,300}", url):
+            return None, "URL harus diawali http:// atau https://"
+        clean.append([name, url])
+    return clean, None
+
+
 def _boolean(value):
     return (value, None) if isinstance(value, bool) else (None, "harus true/false")
 
@@ -5804,6 +5827,7 @@ CONTROL_SETTINGS = {
     "cctv_motion": (_boolean, False, lambda app, v: cctv_apply(app, v)),
     "cctv_sensitivity": (_choice(["rendah", "sedang", "tinggi"]), False, lambda app, v: camera_restart_later(app)),
     "cctv_notify": (_boolean, False, lambda app, v: camera_restart_later(app)),
+    "web_links": (_web_links, False, None),
     "sms_commands": (_boolean, False, None),
     "sms_pin": (_text(lambda t: None if not t or re.fullmatch(r"[0-9]{4,8}", t) else "PIN 4-8 angka"), False, None),
     "sms_owner": (_text(lambda t: None if not t or re.fullmatch(r"[0-9+ ,]{6,80}", t) else "nomor tidak valid"),
