@@ -915,6 +915,16 @@ def render_settings():
 
     # -- Sistem & daya -------------------------------------------------------------
     if section == SETTINGS_SECTIONS[4]:
+        src = control({"cmd": "config_sources"})
+        if src.get("ok"):
+            with st.expander("🗂️ Sumber konfigurasi (.env vs config.json)"):
+                st.markdown("- **config.json**: `%s`\n- **.env dipakai**: `%s`" % (src["config"], src["env"] or "tidak ada"))
+                for path in src["env_ignored"]:
+                    st.warning("File .env lain DIABAIKAN: `%s` (hanya satu .env yang dimuat; gabungkan isinya)." % path)
+                if src["seeded"]:
+                    st.caption("Nilai awal diambil dari .env: " + ", ".join(src["seeded"]))
+                for rule in src["rules"]:
+                    st.markdown("- " + rule)
         render_volume("set")
         with st.form("system"):
             cpu = st.selectbox("Profil CPU", opt["cpu_profile"], index=opt["cpu_profile"].index(cfg["cpu_profile"]),
@@ -1939,7 +1949,12 @@ def render_kiosk_map():
         else:
             st.success("Peta tersimpan: %d tile%s" % (result["ok"], ", %d gagal (offline?)" % result["failed"]
                                                        if result["failed"] else ""))
-    radius = st.radio("Radius", [1, 2, 5], index=1, horizontal=True, format_func=lambda r: "%d km" % r)
+    radius = st.radio("Radius", maptiles.RADIUS_CHOICES, index=1, horizontal=True, format_func=lambda r: "%d km" % r)
+    zooms = maptiles.prefetch_zooms(radius)
+    if last:
+        st.caption("Zoom %d–%d, ±%d tile (perkiraan)%s" % (
+            zooms.start, zooms.stop - 1, maptiles.estimate_tiles(last[0], radius),
+            " — radius besar: detail sampai jalan utama" if radius > 10 else ""))
     c1, c2 = st.columns(2)
     if c1.button("⬇️  Simpan peta sekitar", disabled=state["running"] or not last, use_container_width=True,
                  type="primary"):

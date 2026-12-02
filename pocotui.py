@@ -795,6 +795,75 @@ CAMERA_LEVELS = list(range(0, 201, 10))
 QUOTA_CHOICES = [0, 5, 10, 20, 30, 50, 100, 200]
 
 
+# Kunci .env yang hanya berfungsi sebagai nilai awal config.json.
+ENV_SEED_KEYS = ("HOTSPOT_SSID", "HOTSPOT_PASSWORD", "CAMERA_WIDTH", "CAMERA_HEIGHT", "CAMERA_FPS",
+                 "CAMERA_QUALITY", "CAMERA_BACKEND")
+
+
+def env_seed_values(stored):
+    env = os.environ.get
+    seed = {}
+    ssid = env("HOTSPOT_SSID", "").strip()
+    if "ssid" not in stored and ssid and 1 <= len(ssid.encode()) <= 32:
+        seed["ssid"] = ssid
+    psk = env("HOTSPOT_PASSWORD", "")
+    if "psk" not in stored and psk and 8 <= len(psk) <= 63:
+        seed["psk"] = psk
+    width, height = env("CAMERA_WIDTH", "").strip(), env("CAMERA_HEIGHT", "").strip()
+    if "camera_resolution" not in stored and width and height:
+        resolution = "%sx%s" % (width, height)
+        if resolution in CAMERA_RESOLUTIONS:
+            seed["camera_resolution"] = resolution
+    fps = env("CAMERA_FPS", "").strip()
+    if "camera_fps" not in stored and fps.isdigit() and int(fps) in (3, 5, 8, 10, 15):
+        seed["camera_fps"] = int(fps)
+    quality = env("CAMERA_QUALITY", "").strip()
+    if "camera_quality" not in stored and quality.isdigit():
+        seed["camera_quality"] = "tinggi" if int(quality) <= 5 else ("sedang" if int(quality) <= 10 else "hemat")
+    backend = env("CAMERA_BACKEND", "").strip().lower()
+    if "camera_backend" not in stored and backend in ("auto", "libcamera", "v4l2"):
+        seed["camera_backend"] = backend
+    return seed
+
+
+def config_source_lines(app):
+    info = config_sources(app)
+    width = max(30, app.size()[1] - 6)
+    lines = ["", "  config.json : %s%s" % (info["config"], "" if info["config_exists"] else " (belum ada)"),
+             "  .env dipakai: %s" % (info["env"] or "(tidak ada)")]
+    for path in info["env_ignored"]:
+        lines.append("  DIABAIKAN   : %s" % path)
+    if info["seeded"]:
+        lines.append("  Nilai awal dari .env: %s" % ", ".join(info["seeded"]))
+    lines += ["", "  Aturan:"]
+    for rule in info["rules"]:
+        lines += ["  " + chunk for chunk in textwrap.wrap("- " + rule, width)]
+    lines += ["", "  Urutan pencarian .env (pertama yang ada dipakai):"]
+    lines += ["    %d. %s" % (i + 1, p) for i, p in enumerate(info["env_order"])]
+    return lines
+
+
+def config_sources(app):
+    """Untuk halaman Sumber konfigurasi: file mana yang dipakai dan siapa yang menang."""
+    import pocotui_env
+    loaded = os.environ.get("POCOTUI_ENV_LOADED")
+    candidates = pocotui_env.env_candidates()
+    ignored = [p for p in candidates if p != loaded and os.path.isfile(p)]
+    return {
+        "config": app.cfg.path, "config_exists": os.path.isfile(app.cfg.path),
+        "env": loaded, "env_ignored": ignored, "env_order": candidates,
+        "seeded": getattr(app.cfg, "seeded", []),
+        "rules": [
+            ".env  = rahasia & infrastruktur: token Telegram, sandi dashboard/kamera, port, TLS, APN, Redis, GPS.",
+            "config.json = pengaturan yang diubah dari TUI/dashboard: WiFi, hotspot, kamera, CCTV, multi-guna, dll.",
+            "HOTSPOT_SSID/HOTSPOT_PASSWORD & CAMERA_WIDTH/HEIGHT/FPS/QUALITY/BACKEND di .env hanya NILAI AWAL "
+            "(dipakai bila config.json belum punya pengaturannya). Ubah selanjutnya dari TUI/dashboard.",
+            "CAMERA_USER/CAMERA_PASSWORD: dari .env, kecuali diatur dari TUI/dashboard (config.json menang).",
+            "Hanya SATU file .env yang dimuat (yang pertama ada dalam urutan); file lain diabaikan.",
+        ],
+    }
+
+
 class Config:
     def __init__(self, path):
         self.path = path
@@ -804,11 +873,20 @@ class Config:
         self.d["blocked"] = []
         self.d["speed_limits"] = {}
         self.d["known_macs"] = []
+        stored = {}
         try:
             with open(path) as f:
-                self.d.update(json.load(f))
+                stored = json.load(f)
+            self.d.update(stored)
         except Exception:
             pass
+        # .env hanya NILAI AWAL untuk pengaturan yang juga bisa diubah dari TUI/dashboard: dipakai bila
+        # config.json belum punya kuncinya. Setelah itu config.json (TUI/dashboard) yang berlaku.
+        seeded = env_seed_values(stored)
+        if seeded:
+            self.d.update(seeded)
+            self.seeded = sorted(seeded)
+            self.save()                         # nilai awal tersimpan: perubahan .env berikutnya tidak membingungkan
         if self.d.get("psk") is None:          # kali pertama: sandi acak
             al = string.ascii_letters + string.digits
             self.d["psk"] = "".join(secrets.choice(al) for _ in range(10))
@@ -5402,6 +5480,8 @@ def main_menu(app):
             Item("Sistem", lambda a: a.push(system_menu(a)),
                  desc="Mode kiosk, otomasi baterai, reboot, keluar"),
             Item("Log", lambda a: a.push(LogScreen()), desc="Catatan aktivitas dan error"),
+            Item("Sumber konfigurasi", lambda a: a.push(TextView("Sumber konfigurasi", config_source_lines(a))),
+                 desc="File .env & config.json mana yang dipakai"),
             Item("Bantuan / peta tombol", lambda a: a.push(TextView("Bantuan", HELP)),
                  desc="Fungsi tombol VOL+/VOL-/POWER"),
         ]
@@ -6224,6 +6304,8 @@ def control_dispatch(app, request):
             return audioctl.set_volume(request.get("volume"), request.get("delta"), request.get("mute"))
         except (TypeError, ValueError) as error:
             return {"ok": False, "error": str(error)}
+    if cmd == "config_sources":
+        return dict(config_sources(app), ok=True)
     if cmd == "ping":                  # watchdog: dijawab thread utama = TUI tidak hang
         return {"ok": True, "busy": app.busy}
     if cmd == "mg":

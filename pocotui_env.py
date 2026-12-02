@@ -17,8 +17,24 @@ def _trusted(path):
     return st.st_uid in (0, os.geteuid()) and not st.st_mode & 0o022
 
 
+def env_candidates(env_path=None):
+    """Urutan file .env yang dicoba; yang PERTAMA ada dipakai, sisanya diabaikan."""
+    paths = []
+    configured = os.environ.get("POCOTUI_ENV_FILE")
+    if configured:
+        paths.append(configured)
+    if env_path:
+        paths.append(env_path)
+    base = os.path.dirname(os.path.abspath(__file__))
+    paths.extend([os.path.join(base, ".env"), "/etc/pocotui/.env", os.path.join(os.getcwd(), ".env")])
+    return list(dict.fromkeys(paths))
+
+
 def load_project_env(env_path=None):
-    """Load KEY=VALUE pairs from env file(s). Returns path loaded or None."""
+    """Load KEY=VALUE pairs from env file(s). Returns path loaded or None.
+
+    Hanya SATU file yang dimuat (yang pertama ada). Variabel yang sudah ada di lingkungan proses
+    tidak ditimpa. Path yang dipakai dicatat di POCOTUI_ENV_LOADED (untuk halaman Sumber konfigurasi)."""
     paths = []
     configured = os.environ.get("POCOTUI_ENV_FILE")
     if configured:
@@ -57,6 +73,7 @@ def load_project_env(env_path=None):
                     if len(values) > 1:
                         raise ValueError("%s:%d: quote values with spaces" % (path, number))
                     os.environ.setdefault(key, values[0] if values else "")
+            os.environ["POCOTUI_ENV_LOADED"] = path
             return path
         except FileNotFoundError:
             continue
