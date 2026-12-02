@@ -270,6 +270,8 @@ Melihat kamera dari jauh tanpa membuka port kamera:
 Atur volume speaker/headset dari TUI (Pengaturan > Tampilan & daya > Volume), dashboard (Sistem & daya), kiosk (Layar &
 daya dan tab Media), atau Telegram (`/volume 70`, `/volume up|down`, `/mute`, `/unmute`). Memakai PipeWire (`wpctl`),
 PulseAudio (`pactl`), atau ALSA (`amixer`; kontrol bisa dipaksa dengan `ALSA_CONTROL` / `ALSA_CARD` di `.env`).
+Tombol **−10 / Bisu / +10** dan **Output suara** (Speaker, Headphone, Earpiece, Bluetooth, HDMI — dari port/sink
+PipeWire/PulseAudio) tersedia di Beranda kiosk, tab Layar & daya, tab Media, dan dashboard > Sistem & daya.
 
 ### Update macet ("update lain sedang berjalan")
 

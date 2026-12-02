@@ -170,6 +170,138 @@ def backend():
     return None
 
 
+# ============================================================ pilihan output (speaker/headphone/...)
+PORT_LABELS = (("speaker", "🔊 Speaker"), ("headphone", "🎧 Headphone"), ("headset", "🎧 Headset"),
+               ("earpiece", "📞 Earpiece"), ("handset", "📞 Earpiece"), ("hdmi", "🖥️ HDMI"),
+               ("bluez", "🎧 Bluetooth"), ("bluetooth", "🎧 Bluetooth"), ("usb", "🔌 USB"))
+
+
+def label_for(text):
+    lower = (text or "").lower()
+    for key, label in PORT_LABELS:
+        if key in lower:
+            return label
+    return "🔈 " + (text or "Output")
+
+
+def _pactl_session():
+    for uid, runtime in user_sessions():
+        if shutil.which("pactl"):
+            cmd, env = as_user(["pactl", "info"], uid, runtime)
+            if cmd and run(cmd, env)[0] == 0:
+                return uid, runtime
+    return None
+
+
+def _pactl(session, args, timeout=5):
+    cmd, env = as_user(["pactl"] + args, *session)
+    return run(cmd, env, timeout) if cmd else (1, "tidak bisa berpindah user")
+
+
+def parse_pactl_sinks(text):
+    """`pactl list sinks` -> [{name, desc, ports:[{name, desc, available}], active_port}]."""
+    sinks, cur, in_ports = [], None, False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if raw.startswith("Sink #"):
+            cur = {"name": "", "desc": "", "ports": [], "active_port": ""}
+            sinks.append(cur)
+            in_ports = False
+        elif cur is None:
+            continue
+        elif line.startswith("Name:"):
+            cur["name"] = line.split(":", 1)[1].strip()
+        elif line.startswith("Description:"):
+            cur["desc"] = line.split(":", 1)[1].strip()
+        elif line.startswith("Ports:"):
+            in_ports = True
+        elif line.startswith("Active Port:"):
+            cur["active_port"] = line.split(":", 1)[1].strip()
+            in_ports = False
+        elif in_ports and ":" in line and raw.startswith("\t\t"):
+            name, rest = line.split(":", 1)
+            desc = rest.split("(", 1)[0].strip()
+            available = "not available" not in rest
+            cur["ports"].append({"name": name.strip(), "desc": desc, "available": available})
+        elif line and not raw.startswith("\t\t"):
+            in_ports = False
+    return sinks
+
+
+def outputs():
+    """[{id, label, active}] — sink (perangkat) dan port (speaker/headphone/earpiece di satu kartu)."""
+    session = _pactl_session()
+    if session:
+        rc, default = _pactl(session, ["get-default-sink"])
+        rc2, text = _pactl(session, ["list", "sinks"])
+        if not rc2:
+            items = []
+            for sink in parse_pactl_sinks(text):
+                is_default = sink["name"] == default.strip()
+                ports = [p for p in sink["ports"] if p["available"]] or sink["ports"]
+                if len(ports) > 1:
+                    for port in ports:
+                        items.append({"id": "port:%s:%s" % (sink["name"], port["name"]),
+                                      "label": "%s — %s" % (label_for(port["name"] + " " + port["desc"]),
+                                                            port["desc"] or port["name"]),
+                                      "active": is_default and port["name"] == sink["active_port"]})
+                else:
+                    items.append({"id": "sink:%s" % sink["name"],
+                                  "label": "%s — %s" % (label_for(sink["name"] + " " + sink["desc"]), sink["desc"]),
+                                  "active": is_default})
+            return items
+    for uid, runtime in user_sessions():          # PipeWire tanpa pactl: daftar sink dari wpctl status
+        if shutil.which("wpctl"):
+            cmd, env = as_user(["wpctl", "status"], uid, runtime)
+            rc, text = run(cmd, env) if cmd else (1, "")
+            if not rc:
+                return parse_wpctl_sinks(text)
+    return []
+
+
+def parse_wpctl_sinks(text):
+    items, in_sinks = [], False
+    for line in text.splitlines():
+        if "Sinks:" in line:
+            in_sinks = True
+            continue
+        if in_sinks:
+            m = re.search(r"(\*)?\s*(\d+)\.\s+(.+?)(?:\s+\[vol:.*)?$", line)
+            if not m:
+                if line.strip(" │├└─") == "" or ":" in line:
+                    break
+                continue
+            items.append({"id": "wp:%s" % m.group(2), "label": "%s — %s" % (label_for(m.group(3)), m.group(3)),
+                          "active": bool(m.group(1))})
+    return items
+
+
+def set_output(output_id):
+    kind, _, rest = str(output_id or "").partition(":")
+    # Port PipeWire seperti "[Out] Speaker": kurung & spasi aman (argumen list, tanpa shell).
+    if not re.fullmatch(r"[\w.:@+\-\[\] ]{1,200}", rest or ""):
+        return {"ok": False, "error": "output tidak valid"}
+    if kind in ("sink", "port"):
+        session = _pactl_session()
+        if not session:
+            return {"ok": False, "error": "pactl tidak tersedia"}
+        sink, _, port = rest.partition(":") if kind == "port" else (rest, "", "")
+        if _pactl(session, ["set-default-sink", sink])[0]:
+            return {"ok": False, "error": "gagal memilih %s" % sink}
+        if port and _pactl(session, ["set-sink-port", sink, port])[0]:
+            return {"ok": False, "error": "gagal memilih port %s" % port}
+    elif kind == "wp":
+        for uid, runtime in user_sessions():
+            cmd, env = as_user(["wpctl", "set-default", rest], uid, runtime)
+            if cmd and run(cmd, env)[0] == 0:
+                break
+        else:
+            return {"ok": False, "error": "gagal memilih output"}
+    else:
+        return {"ok": False, "error": "output tidak dikenal"}
+    return dict(status(), outputs=outputs())
+
+
 def status():
     b = backend()
     if not b:
