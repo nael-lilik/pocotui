@@ -292,6 +292,12 @@ Service `pocotui-watchdog` (dipasang & diaktifkan otomatis oleh `install.sh` dan
 Maksimal 3 restart per jam per komponen (cegah loop). Setiap tindakan dicatat di `/var/log/pocotui-watchdog.log` dan
 dikirim ke Telegram. TUI yang dijalankan manual dari SSH tidak dihentikan (tidak akan hidup lagi sendiri).
 
+### Pintasan aplikasi web di kiosk
+
+Beranda kiosk punya grid **Aplikasi web** (YouTube, Google, WhatsApp, Maps, Spotify, Gmail, Wikipedia, Netflix);
+tambah/hapus lewat **✏️ Kelola pintasan** (URL http/https). Di layar HP situs terbuka sebagai tab sway: ketuk judul
+tab untuk kembali ke dashboard, **VOL−** menutup situs yang sedang tampil (dashboard sendiri tidak ikut tertutup).
+
 ### Mode jam di kiosk
 
 Tab **🕒 Jam**: jam besar dengan detik, tanggal, cuaca saat ini (Open-Meteo, tanpa API key; lokasi dari GPS atau

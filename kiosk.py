@@ -16,6 +16,7 @@ Bisa juga dijalankan manual dari tty: `sudo pocotui-kiosk`.
 
 import fcntl
 import hashlib
+import glob
 import json
 import os
 import secrets
@@ -296,6 +297,35 @@ def toggle_keyboard():
                 pass
 
 
+def sway_socket():
+    runtime = "/run/user/%d" % os.getuid()
+    socks = sorted(glob.glob(os.path.join(runtime, "sway-ipc.*.sock")), key=os.path.getmtime)
+    return socks[-1] if socks else None
+
+
+def close_app_window():
+    """VOL-: tutup jendela situs yang sedang tampil (bukan dashboard) lalu kembali ke dashboard."""
+    sock = sway_socket()
+    if not sock or not shutil.which("swaymsg"):
+        return
+    try:
+        out = subprocess.run(["swaymsg", "-s", sock, "-t", "get_tree"], capture_output=True, text=True,
+                             timeout=3).stdout
+        tree = json.loads(out or "{}")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return
+
+    def walk(node):
+        yield node
+        for child in node.get("nodes", []) + node.get("floating_nodes", []):
+            yield from walk(child)
+    focused = next((n for n in walk(tree) if n.get("focused") and n.get("type") == "con"), None)
+    if not focused or "dash" in (focused.get("marks") or []) or "POCO-TUI" in (focused.get("name") or ""):
+        return                                   # dashboard sendiri tidak ditutup (keluar = tahan POWER)
+    subprocess.run(["swaymsg", "-s", sock, "[con_id=%d] kill" % focused["id"]], capture_output=True, timeout=3)
+    subprocess.run(["swaymsg", "-s", sock, '[con_mark="dash"] focus'], capture_output=True, timeout=3)
+
+
 def power_held(fds, state):
     """Baca event; True jika POWER sudah ditahan >= HOLD_SECONDS. VOL+ membuka/menutup keyboard."""
     if not fds:                 # tanpa tombol: tetap kiosk sampai browser/cage berhenti
@@ -314,6 +344,8 @@ def power_held(fds, state):
             _, _, typ, code, val = pocotui.EVENT.unpack_from(data, off)
             if typ == pocotui.EV_KEY and code == pocotui.KEY_VOLUP and val == 1:
                 toggle_keyboard()
+            if typ == pocotui.EV_KEY and code == pocotui.KEY_VOLDOWN and val == 1:
+                close_app_window()
             if typ == pocotui.EV_KEY and code == pocotui.KEY_POWER:
                 if val == 1:
                     state["down_at"] = time.monotonic()
@@ -386,7 +418,12 @@ def write_sway_config(browser):
         "# Dibuat otomatis oleh POCO-TUI kiosk.py",
         "default_border none",
         "default_floating_border none",
-        "hide_edge_borders both",
+        # Situs dari pintasan terbuka sebagai tab: judul tab hanya tampil bila ada >1 jendela,
+        # bisa diketuk untuk kembali ke dashboard.
+        "workspace_layout tabbed",
+        "hide_edge_borders --smart-titles both",
+        "font pango:sans 15",
+        'for_window [title="POCO-TUI"] mark dash',
         "focus_follows_mouse no",
         "seat * hide_cursor 1000",
         "output * bg #07111c solid_color",
