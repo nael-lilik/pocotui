@@ -782,6 +782,7 @@ DEFAULTS = dict(
     cctv_motion=False,                  # mode CCTV: deteksi gerakan (kamera tetap menyala)
     cctv_sensitivity="sedang",          # rendah | sedang | tinggi
     cctv_notify=True,                   # kirim foto gerakan ke Telegram
+    bot_report_time="",                 # laporan harian bot Telegram (HH:MM); kosong = mati
     web_links=[                         # pintasan aplikasi web di Beranda kiosk: [nama, url]
         ["YouTube", "https://m.youtube.com"], ["Google", "https://www.google.com"],
         ["WhatsApp", "https://web.whatsapp.com"], ["Maps", "https://www.google.com/maps"],
@@ -5928,6 +5929,8 @@ CONTROL_SETTINGS = {
     "cctv_sensitivity": (_choice(["rendah", "sedang", "tinggi"]), False, lambda app, v: camera_restart_later(app)),
     "cctv_notify": (_boolean, False, lambda app, v: camera_restart_later(app)),
     "web_links": (_web_links, False, None),
+    "bot_report_time": (_text(lambda t: None if not t or re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", t)
+                              else "format HH:MM (mis. 07:00)"), False, None),
     "sms_commands": (_boolean, False, None),
     "sms_pin": (_text(lambda t: None if not t or re.fullmatch(r"[0-9]{4,8}", t) else "PIN 4-8 angka"), False, None),
     "sms_owner": (_text(lambda t: None if not t or re.fullmatch(r"[0-9+ ,]{6,80}", t) else "nomor tidak valid"),
@@ -6304,6 +6307,13 @@ def control_dispatch(app, request):
             return audioctl.set_volume(request.get("volume"), request.get("delta"), request.get("mute"))
         except (TypeError, ValueError) as error:
             return {"ok": False, "error": str(error)}
+    if cmd == "gps":
+        recorder = getattr(app, "gps_recorder", None)
+        track = list(getattr(recorder, "track", []) or [])
+        if app.demo and not track:
+            track = [{"latitude": -6.2088, "longitude": 106.8456, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S")}]
+        return {"ok": True, "point": track[-1] if track else None,
+                "error": None if track else "belum ada fix GPS"}
     if cmd == "config_sources":
         return dict(config_sources(app), ok=True)
     if cmd == "ping":                  # watchdog: dijawab thread utama = TUI tidak hang

@@ -597,11 +597,28 @@ def handle(text):
         return hid_command(text.strip())
     if t in ("/status", "status"):
         return system_status()
-    if t in ("/hotspot on", "hotspot on", "/hotspot off", "hotspot off",
-             "/hotspot creds", "hotspot creds") or t.startswith(
-                 ("/hotspot ssid ", "/hotspot password ")
-             ):
-        return hotspot_control_disabled()
+    if t in ("/panel", "panel"):
+        PLUS.send_panel()
+        return None
+    if t in ("/hotspot on", "/hotspot off", "/hotspot restart"):
+        return PLUS.hotspot(t.split()[1])
+    if t in ("/clients", "/klien", "/hotspot clients", "hotspot clients", "/hotspotclients"):
+        return PLUS.clients()
+    if t in ("/wifi", "wifi", "/qr"):
+        return PLUS.wifi_qr()
+    if t in ("/lokasi", "lokasi", "/location"):
+        return PLUS.location()
+    if t in ("/laporan", "laporan", "/report"):
+        return PLUS.report()
+    if t in ("/reboot", "/poweroff", "/daya"):
+        PLUS.power_menu()
+        return None
+    if t.startswith("/laporan ") or t.startswith("/report "):
+        at = t.split(" ", 1)[1].strip()
+        value = "" if at in ("off", "mati") else at
+        result = tui_control({"cmd": "set", "values": {"bot_report_time": value}})
+        return ("🗒️ Laporan harian %s." % ("dimatikan" if not value else "tiap pukul " + value)) \
+            if result.get("ok") else "❌ %s" % (result.get("errors") or result.get("error"))
     if t in ("/llm", "/llm status"):
         return "LLM: %s (mode %s)" % ("aktif" if llm_available() else "nonaktif", LLM_MODE)
     if t in ("/llm on", "/llm off", "/llm auto"):
@@ -664,6 +681,8 @@ def handle(text):
         return _clients()[:4000]
     if t in ("/help", "help"):
         return ("⚡ NURA COMMANDS ⚡\n"
+                "/panel (panel kendali live)\n/hotspot on|off|restart\n/klien (tombol putus/blokir/batasi)\n"
+                "/wifi (QR)\n/lokasi\n/laporan [HH:MM|off]\n/daya (reboot/matikan)\n"
                 "/status\n"
                 "/hotspot clients\n"
                 "/wifiscan\n/btscan\n/blescan\n"
@@ -711,7 +730,8 @@ def self_check():
 # callback_data (maks 64 byte): "c:<perintah>" menjalankan perintah teks yang sama, "m:<menu>" berpindah menu.
 MENUS = {
     "main": ("⚡ POCO-TUI — pilih menu:", [
-        [("📊 Status", "c:/status"), ("👥 Klien", "c:/hotspot clients")],
+        [("📟 Panel kendali", "c:/panel"), ("📊 Status", "c:/status")],
+        [("👥 Klien", "a:cl"), ("📶 QR WiFi", "a:qr"), ("📍 Lokasi", "a:loc")],
         [("📶 LTE", "c:/lte"), ("✉️ SMS", "c:/sms")],
         [("💿 ISO", "m:iso"), ("⌨️ Keyboard & mouse", "m:kbd")],
         [("📊 Pemakaian data", "c:/usage"), ("🗄️ Server & NAS", "c:/apps")],
@@ -745,7 +765,10 @@ MENUS = {
 # Hasil perintah ini cukup ditampilkan sebagai notifikasi singkat (tanpa pesan baru di chat).
 QUIET_PREFIXES = ("/key", "/mouse", "/llm")
 BOT_COMMANDS = [
-    ("menu", "Menu tombol"), ("status", "Status perangkat"), ("hotspot", "Klien hotspot: /hotspot clients"),
+    ("panel", "Panel kendali live"), ("menu", "Menu tombol"), ("status", "Status perangkat"),
+    ("hotspot", "/hotspot on | off | restart"), ("klien", "Perangkat terhubung + tombol"),
+    ("wifi", "QR WiFi hotspot"), ("lokasi", "Lokasi GPS"), ("laporan", "Laporan / jadwal: /laporan 07:00"),
+    ("daya", "Reboot / matikan HP"),
     ("lte", "Status modem LTE"), ("sms", "SMS terbaru"), ("sendsms", "Kirim SMS: /sendsms nomor pesan"), ("foto", "Foto kamera/CCTV"), ("volume", "Volume: /volume 70 | up | down | mute"), ("iso", "Unduh/daftar ISO"),
     ("type", "Ketik teks ke PC (keyboard USB)"), ("key", "Tekan tombol di PC"),
     ("mouse", "Gerak/klik mouse di PC"), ("usage", "Pemakaian data"), ("apps", "Server & NAS"),
@@ -822,14 +845,14 @@ def camera_snapshot():
             tui_control({"cmd": "camera", "action": "stop"})
 
 
-def send_photo(jpeg, caption=""):
+def send_photo(jpeg, caption="", mime="image/jpeg", filename="foto.jpg"):
     boundary = "pocotui%d" % int(time.time() * 1000)
     parts = []
     for name, value in (("chat_id", str(CHAT_ID)), ("caption", caption)):
         parts.append(("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n"
                       % (boundary, name, value)).encode())
-    parts.append(("--%s\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"foto.jpg\"\r\n"
-                  "Content-Type: image/jpeg\r\n\r\n" % boundary).encode() + jpeg + b"\r\n")
+    parts.append(("--%s\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"%s\"\r\n"
+                  "Content-Type: %s\r\n\r\n" % (boundary, filename, mime)).encode() + jpeg + b"\r\n")
     parts.append(("--%s--\r\n" % boundary).encode())
     request = urllib.request.Request("%s/bot%s/sendPhoto" % (API_URL, TOKEN), data=b"".join(parts),
                                      headers={"Content-Type": "multipart/form-data; boundary=" + boundary})
@@ -900,6 +923,9 @@ def handle_callback(query):
         tg("answerCallbackQuery", {"callback_query_id": query.get("id"), "text": "Tidak diizinkan"})
         return
     data = query.get("data") or ""
+    if data.startswith("a:"):
+        PLUS.callback(query, data)
+        return
     if data.startswith("dev:"):
         handle_device_callback(query, data)
         return
@@ -933,11 +959,18 @@ def handle_callback(query):
     respond(command, menu_button=True)
 
 
+import botplus  # noqa: E402
+PLUS = botplus.BotPlus(lambda method, data=None: tg(method, data), lambda request, timeout=20: tui_control(request, timeout),
+                       CHAT_ID, lambda *a: send_photo(*a))
+
+
 def respond(text, menu_button=False):
     try:
         reply = handle(text)
     except Exception as error:
         reply = "Error: %s" % error
+    if reply is None:                      # perintah sudah mengirim pesannya sendiri (panel, foto, dll.)
+        return
     if not isinstance(reply, str) or not reply.strip():
         reply = "(tidak ada jawaban)"
     payload = {"chat_id": CHAT_ID, "text": reply[:4000]}
@@ -957,6 +990,7 @@ def main():
     tg("sendMessage", {"chat_id": CHAT_ID, "text": f"{NEON} POCO-TUI bot online {NEON}",
                        "reply_markup": keyboard_markup("main")})
     threading.Thread(target=self_check, daemon=True).start()
+    botplus.start_report_thread(PLUS)
     while True:
         res = tg("getUpdates", {"offset": OFFSET, "timeout": 25})
         if res.get("ok"):                  # heartbeat untuk watchdog: hanya saat polling benar-benar berhasil
