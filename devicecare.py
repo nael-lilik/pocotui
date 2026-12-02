@@ -64,7 +64,13 @@ class ChargeLimiter:
     def __init__(self, root=PS_ROOT):
         self.root = root
         self.method, self.path = find_control(root)
-        self.paused = False            # pengisian sedang ditahan oleh kita
+        # Kernel menyimpan status "tahan pengisian" walau TUI mati/restart: baca keadaan sebenarnya,
+        # kalau tidak, pengisian bisa tertahan selamanya (baterai habis).
+        value = (_read(self.path) or "") if self.method else ""
+        self.paused = ((self.method == "behaviour" and "[inhibit-charge]" in value)
+                       or (self.method == "behaviour" and value.strip() == "inhibit-charge")
+                       or (self.method == "suspend" and value.strip() == "1")
+                       or (self.method == "enable" and value.strip() == "0"))
 
     def supported(self):
         return self.method is not None
@@ -85,10 +91,18 @@ class ChargeLimiter:
         if self.method == "threshold":
             target = limit or 100
             if _read(self.path) != str(target):
-                _write(self.path, target)
                 start = os.path.join(os.path.dirname(self.path), "charge_control_start_threshold")
-                if os.path.exists(start) and os.access(start, os.W_OK):
-                    _write(start, max(0, target - HYSTERESIS) if limit else 0)
+                has_start = os.path.exists(start) and os.access(start, os.W_OK)
+                start_value = max(0, target - HYSTERESIS) if limit else 0
+                # Driver mewajibkan start < end: saat menurunkan, tulis start dulu; saat menaikkan, end dulu.
+                current = int(_read(self.path) or 100) if (_read(self.path) or "").isdigit() else 100
+                if has_start and target < current:
+                    _write(start, start_value)
+                    _write(self.path, target)
+                else:
+                    _write(self.path, target)
+                    if has_start:
+                        _write(start, start_value)
             return "ditahan kernel di %d%%" % target if limit else "isi penuh"
         if not limit or pct is None:
             if self.paused:

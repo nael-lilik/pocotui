@@ -3966,6 +3966,11 @@ def val_camera_password(t):
     return None
 
 
+def camera_backend_ready():
+    """Kamera bisa jalan lewat ffmpeg (V4L2) atau GStreamer (libcamera); salah satu cukup."""
+    return bool(which("ffmpeg") or which("gst-launch-1.0"))
+
+
 def camera_pid_path():
     return os.path.join(RUN, "camera.pid")
 
@@ -3997,8 +4002,8 @@ def camera_start(a):
             and os.environ.get("CAMERA_TLS_KEY")):
         a.toast("Akses kamera jaringan perlu password (menu ini) dan TLS di .env", "bad", 8)
         return
-    if not which("ffmpeg"):
-        require_deps(a, "camera", lambda: camera_start(a) if which("ffmpeg") else None)
+    if not camera_backend_ready():
+        require_deps(a, "camera", lambda: camera_start(a) if camera_backend_ready() else None)
         return
     script = script_path("camera_stream.py")
 
@@ -5085,19 +5090,34 @@ def camera_restart_later(app):
         return
     app._camera_restart_pending = True
 
-    def restart():
-        if app.busy:                       # tunggu job lain selesai
-            threading.Timer(2, lambda: app.post(restart)).start()
-            return
-        app._camera_restart_pending = False
-        camera_stop(app)
-        for _ in range(30):
+    def stop_then_start():
+        # Di thread latar (bukan thread utama TUI): tunggu server lama benar-benar berhenti.
+        pid = camera_pid()
+        if pid:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        for _ in range(100):
             if not camera_pid():
                 break
             time.sleep(0.1)
+        if camera_pid():
+            try:
+                os.kill(camera_pid(), signal.SIGKILL)
+            except (OSError, TypeError):
+                pass
+            time.sleep(0.5)
+        app.post(start)
+
+    def start():
+        if app.busy:                       # tunggu job lain selesai
+            threading.Timer(2, lambda: app.post(start)).start()
+            return
+        app._camera_restart_pending = False
         camera_start(app)
-        app.log("kredensial webcam diperbarui; camera stream dimulai ulang")
-    app.post(restart)
+        app.log("pengaturan webcam diperbarui; camera stream dimulai ulang")
+    threading.Thread(target=stop_then_start, daemon=True).start()
 
 
 def control_camera(app, request):
@@ -5106,8 +5126,8 @@ def control_camera(app, request):
     if action == "start":
         if camera_pid():
             return {"ok": True}
-        if not which("ffmpeg") and not app.demo:
-            return {"ok": False, "error": "ffmpeg belum terpasang (apk add ffmpeg)"}
+        if not camera_backend_ready() and not app.demo:
+            return {"ok": False, "error": "ffmpeg atau GStreamer (libcamera) belum terpasang"}
         if app.busy:
             return {"ok": False, "error": "sedang sibuk: %s" % app.busy}
         camera_start(app)

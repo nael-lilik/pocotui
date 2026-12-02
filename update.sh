@@ -13,7 +13,7 @@ set -e
 # tidak tertahan selamanya. (GNU timeout menjalankan perintah di process group sendiri.)
 if [ -z "$POCOTUI_UPDATE_WRAPPED" ] && command -v timeout >/dev/null 2>&1; then
   export POCOTUI_UPDATE_WRAPPED=1
-  exec timeout -k 30 "${POCOTUI_UPDATE_TIMEOUT:-1500}" "$0" "$@"
+  exec timeout -k 30 "${POCOTUI_UPDATE_TIMEOUT:-1500}" /bin/sh "$(readlink -f "$0")" "$@"
 fi
 pgid_of() { sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f3; }
 ppid_of() { sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f2; }
@@ -81,7 +81,13 @@ if command -v flock >/dev/null 2>&1; then
       done
       sleep 3
     fi
-    flock -w 15 9 || { log "update lain sedang berjalan (PID ${holder:-?}, ${age} dtk)"; exit 0; }
+    # flock busybox tidak punya -w: coba ulang tiap detik sampai 15 detik.
+    tries=0
+    until flock -n 9; do
+      tries=$((tries + 1))
+      [ "$tries" -le 15 ] || { log "update lain sedang berjalan (PID ${holder:-?}, ${age} dtk)"; exit 0; }
+      sleep 1
+    done
   fi
   # PID, waktu mulai, process group (field ke-5 /proc/PID/stat) untuk membersihkan semua anaknya.
   echo "$$ $(date +%s) $MYPG" > "$LOCKINFO"

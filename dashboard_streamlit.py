@@ -1565,7 +1565,8 @@ KIOSK_PAGES = ["🏠 Beranda", "🕒 Jam", "✉️ SMS", "🎬 Media", "📷 Kam
 
 class CameraFeed:
     """Satu pembaca MJPEG di proses dashboard: kiosk (dan dashboard dari perangkat lain) melihat kamera
-    tanpa login kamera terpisah. Berhenti sendiri bila tidak dilihat selama 15 detik (ffmpeg ikut berhenti)."""
+    tanpa login kamera terpisah. Berhenti sendiri bila tidak dilihat selama 15 detik (ffmpeg ikut berhenti).
+    Setiap pembaca punya nomor generasi: pembaca lama (sandi/port berubah) berhenti dan tidak menimpa hasil."""
 
     def __init__(self):
         import threading
@@ -1577,6 +1578,7 @@ class CameraFeed:
         self.frames = 0
         self.retry_at = 0.0
         self.key = None
+        self.gen = 0
 
     def latest(self, info):
         self.seen = time.monotonic()
@@ -1584,21 +1586,21 @@ class CameraFeed:
         with self.lock:
             alive = self.thread and self.thread.is_alive()
             if key != self.key:                    # kredensial/port berubah: sambung ulang segera
-                self.key, self.retry_at, self.error = key, 0.0, None
-                self.stop = True if alive else False
-            if (not alive or getattr(self, "stop", False)) and time.monotonic() >= self.retry_at:
+                self.key, self.retry_at = key, 0.0
+                alive = False
+            if not alive and time.monotonic() >= self.retry_at:
                 import threading
-                self.stop = False
+                self.gen += 1                      # pembaca lama berhenti di putaran berikutnya
                 self.error = None
                 self.frame = None
-                self.thread = threading.Thread(target=self.run, args=(dict(info),), daemon=True)
+                self.thread = threading.Thread(target=self.run, args=(dict(info), self.gen), daemon=True)
                 self.thread.start()
         return self.frame, self.error
 
     def retry(self):
         self.retry_at = 0.0
 
-    def run(self, info):
+    def run(self, info, gen):
         import base64
         import ssl as _ssl
         import urllib.request
@@ -1612,11 +1614,12 @@ class CameraFeed:
             context = _ssl.create_default_context()
             context.check_hostname = False
             context.verify_mode = _ssl.CERT_NONE
+        error_text = None
         try:
             # libcamera bisa butuh >10 dtk sampai frame pertama.
             with urllib.request.urlopen(request, timeout=35, context=context) as response:
                 buffer = b""
-                while time.monotonic() - self.seen < 15 and not getattr(self, "stop", False):
+                while time.monotonic() - self.seen < 15 and self.gen == gen:
                     chunk = response.read(16384)
                     if not chunk:
                         break
@@ -1624,26 +1627,25 @@ class CameraFeed:
                     end = buffer.rfind(b"\xff\xd9")
                     start = buffer.rfind(b"\xff\xd8", 0, end) if end > 0 else -1
                     if start >= 0:
-                        self.frame = buffer[start:end + 2]
-                        self.frames += 1
+                        if self.gen == gen:
+                            self.frame = buffer[start:end + 2]
+                            self.frames += 1
                         buffer = buffer[end + 2:]
                     elif len(buffer) > 4 * 1024 * 1024:
                         buffer = b""
         except urllib.error.HTTPError as error:
             detail = error.read(400).decode("utf-8", "replace")
             import re as _re
-            detail = _re.sub(r"<[^>]+>", " ", detail)
-            detail = " ".join(detail.split())
+            detail = " ".join(_re.sub(r"<[^>]+>", " ", detail).split())
             if error.code == 401:
-                self.error = "login kamera ditolak (server kamera memakai sandi lama? matikan lalu nyalakan kamera)"
-            elif "satu viewer" in detail or "digunakan oleh viewer lain" in detail:
-                self.error = "kamera sedang dipakai viewer lain (satu viewer saja)"
+                error_text = "login kamera ditolak (server kamera memakai sandi lama? matikan lalu nyalakan kamera)"
             else:
                 m = _re.search(r"(Kamera gagal:.*?)(?:Error code explanation|$)", detail)
-                self.error = (m.group(1) if m else "HTTP %s %s" % (error.code, detail[:200])).strip()
+                error_text = (m.group(1) if m else "HTTP %s %s" % (error.code, detail[:200])).strip()
         except Exception as error:  # noqa
-            self.error = "server kamera tidak menjawab: %s" % error
-        if self.error:
+            error_text = "server kamera tidak menjawab: %s" % error
+        if error_text and self.gen == gen:
+            self.error = error_text
             self.frame = None
             self.retry_at = time.monotonic() + 15      # jangan hujani server dengan percobaan
 
@@ -1763,6 +1765,12 @@ def media_library():
     return mediaplayer.scan()
 
 
+def script_json(value):
+    """JSON aman di dalam <script>: nama file seperti 'a</script><img onerror=...>' tidak bisa keluar."""
+    import json as _json
+    return _json.dumps(value).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+
+
 def media_player_html(kind, urls, titles, autoplay=True):
     """Pemutar HTML5; musik: playlist berurutan (lanjut otomatis, tombol sebelumnya/berikutnya)."""
     import html as _html
@@ -1790,7 +1798,7 @@ function play(k){ i=(k+U.length)%%U.length; a.src=U[i]; document.getElementById(
 a.addEventListener('ended',()=>play(i+1));
 document.getElementById('p').onclick=()=>play(i-1); document.getElementById('n').onclick=()=>play(i+1);
 play(0);
-</script>""" % ("autoplay" if autoplay else "", _json.dumps(urls), _json.dumps(titles))
+</script>""" % ("autoplay" if autoplay else "", script_json(urls), script_json(titles))
 
 
 def render_kiosk_media():
@@ -1899,8 +1907,12 @@ def render_kiosk_map_live(zoom):
     if not points:
         st.info("Belum ada posisi GPS. Pastikan GPS aktif (TUI > Monitoring & layanan > GPS) dan HP melihat langit.")
         return None
+    valid = maptiles.valid_points(points)
+    if not valid:
+        st.info("Data GPS belum valid (menunggu fix).")
+        return None
     render_gps_map(points, height=520, zoom=zoom)
-    last = maptiles.valid_points(points)[-1]
+    last = valid[-1]
     st.caption("Posisi: %.6f, %.6f · %d titik lintasan" % (last[0], last[1], len(points)))
     return last
 
@@ -2175,6 +2187,8 @@ def render_kiosk_clients(status, busy):
 def render_volume(prefix):
     """Slider volume + bisu (PipeWire/PulseAudio/ALSA lewat TUI)."""
     audio = control({"cmd": "audio"})
+    if audio.get("ok") and audio.get("volume") is None:
+        audio = {"ok": False, "error": "volume tidak terbaca"}     # jangan paksa slider ke 0
     if not audio.get("ok"):
         st.caption("🔇 Volume: %s" % audio.get("error", "tidak tersedia"))
         return

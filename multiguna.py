@@ -317,7 +317,7 @@ class UsageMeter:
 
     def __init__(self, path=USAGE_FILE):
         self.path = path
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()  # update() memanggil save() sambil memegang kunci
         self.last = None              # (iface, rx, tx)
         self.days = self._load()
         self.dirty_since = None

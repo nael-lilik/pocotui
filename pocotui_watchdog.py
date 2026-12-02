@@ -196,7 +196,9 @@ def restart_tui():
             parent = os.path.basename(os.readlink("/proc/%d/exe" % ppid))
         except OSError:
             parent = ""
-        if ppid == 1 or parent in ("init", "busybox", "systemd") or parent.startswith("pocotui"):
+        # Hanya init/systemd (PID 1, langsung atau lewat pocotui-tty yang exec). Shell SSH di Alpine juga
+        # busybox, jadi "busybox" saja bukan tanda diawasi.
+        if ppid == 1 or parent == "systemd":
             supervised.append(pid)
     if not supervised:
         raise RuntimeError("TUI tidak diawasi inittab/systemd (dijalankan manual?)")
@@ -219,7 +221,8 @@ def restart_bot():
     bot = shutil.which("telegram-bot")
     if not bot:
         return False
-    terminate(pids_matching(bot))
+    # Semua salinan bot (juga yang dijalankan sebagai telegram_bot.py): dua poller = 409 Conflict.
+    terminate(sorted(set(pids_matching(bot) + pids_matching("telegram_bot.py"))))
     return spawn([bot], "/var/log/pocotui-telegram.log")
 
 
@@ -232,7 +235,8 @@ def check_bot():
     bot = shutil.which("telegram-bot") or "telegram-bot"
     running = bool(pids_matching(bot) or pids_matching("telegram_bot.py"))
     if not running:
-        return False if age < 86400 else None  # mati padahal kemarin masih jalan -> hidupkan lagi
+        # Crash baru-baru ini -> hidupkan lagi. Bot yang dihentikan dengan benar menghapus heartbeat-nya.
+        return False if age < 900 else None
     return age < BOT_STALE
 
 

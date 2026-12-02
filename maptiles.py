@@ -178,15 +178,19 @@ def render_svg(points, width=800, height=420, zoom=None, fetch=True, budget=6.0)
              for ty in range(int(top // TILE), int((top + height) // TILE) + 1) if 0 <= ty < n]
     images = {}
     getter = fetch_tile if fetch else cached_tile
-    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-        futures = {pool.submit(getter, zoom, tx % n, ty): (tx, ty) for tx, ty in tiles}
-        try:
-            for future in concurrent.futures.as_completed(futures, timeout=budget):
-                data = future.result()
-                if data:
-                    images[futures[future]] = data
-        except concurrent.futures.TimeoutError:
-            pass                                    # tile yang belum selesai muncul di refresh berikutnya
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=6)
+    futures = {pool.submit(getter, zoom, tx % n, ty): (tx, ty) for tx, ty in tiles}
+    try:
+        for future in concurrent.futures.as_completed(futures, timeout=budget):
+            data = future.result()
+            if data:
+                images[futures[future]] = data
+    except concurrent.futures.TimeoutError:
+        pass                                        # tile yang belum selesai muncul di refresh berikutnya
+    finally:
+        # Jangan menunggu unduhan yang lambat (with-block akan menunggu semuanya): batas waktu ditepati,
+        # unduhan yang sudah berjalan tetap selesai di latar dan masuk cache.
+        pool.shutdown(wait=False, cancel_futures=True)
     parts = []
     for tx, ty in tiles:
         x, y = tx * TILE - left, ty * TILE - top
