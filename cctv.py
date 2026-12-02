@@ -124,15 +124,14 @@ class CCTVWatcher:
             print("CCTV: Pillow tidak ada (apk add py3-pillow); deteksi gerakan nonaktif", flush=True)
             return
         print("CCTV: deteksi gerakan aktif", flush=True)
-        self.hub.join()
-        seq, checked = 0, 0.0
+        seq, checked = self.hub.join(), 0.0
         try:
             while not self.stop:
                 frame, _error = self.hub.wait(seq, 15)
                 if not frame:
                     time.sleep(5)              # kamera gagal: coba lagi (hub menyalakan ulang)
                     self.hub.leave()
-                    self.hub.join()
+                    seq = self.hub.join()
                     continue
                 seq = self.hub.seq
                 if time.monotonic() - checked < 0.5:   # cukup 2 cek per detik

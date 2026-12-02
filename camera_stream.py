@@ -38,14 +38,19 @@ class FrameHub:
         self.viewers = 0
         self.thread = None
         self.config = None
+        self.stopping = False
 
     def join(self):
+        """Daftar sebagai viewer; mengembalikan seq saat ini (tunggu frame setelahnya)."""
         with self.cond:
             self.viewers += 1
-            if not self.thread or not self.thread.is_alive():
-                self.error, self.frame = None, None
+            # Sesi yang sedang mematikan kamera (idle) tidak akan menghasilkan frame lagi: mulai sesi baru
+            # (menunggu CAPTURE_LOCK sampai sesi lama selesai).
+            if not self.thread or not self.thread.is_alive() or self.stopping:
+                self.error, self.frame, self.stopping = None, None, False
                 self.thread = threading.Thread(target=self.capture, daemon=True)
                 self.thread.start()
+            return self.seq
 
     def leave(self):
         with self.cond:
@@ -64,6 +69,10 @@ class FrameHub:
                 return self.frame, None
             return None, self.error or "tidak ada frame dari kamera"
 
+    def current(self):
+        with self.cond:
+            return self.seq
+
     def capture(self):
         with CAPTURE_LOCK:
             process, buffer, frame, error = open_capture(self.config)
@@ -79,6 +88,12 @@ class FrameHub:
                     elif idle_since is None:
                         idle_since = time.monotonic()
                     elif time.monotonic() - idle_since > 5:
+                        with self.cond:
+                            if self.viewers:
+                                idle_since = None    # viewer baru datang tepat waktu: lanjutkan
+                                frame = read_jpeg_frame(process, buffer, 10)
+                                continue
+                            self.stopping = True
                         break                         # tidak ada yang menonton: matikan kamera
                     frame = read_jpeg_frame(process, buffer, 10)
                 if not frame and not error and process and process.poll() is not None:
@@ -394,9 +409,9 @@ def handler_for(config):
             self.wfile.write(data)
 
         def send_snapshot(self):
-            HUB.join()
+            start = HUB.join()
             try:
-                frame, error = HUB.wait(0, 20)
+                frame, error = HUB.wait(start, 25)
             finally:
                 HUB.leave()
             if not frame:
@@ -413,9 +428,9 @@ def handler_for(config):
                 return
 
         def send_stream(self):
-            HUB.join()
+            start = HUB.join()
             try:
-                frame, error = HUB.wait(0, 20)
+                frame, error = HUB.wait(start, 25)
                 if not frame:
                     self.send_error(503, ("Kamera gagal: %s" % error)[:300])
                     return

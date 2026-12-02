@@ -100,9 +100,18 @@ class MediaServer:
                 path = urllib.parse.unquote(parts.path[len("/f"):]) if parts.path.startswith("/f/") else ""
                 if not path or not allowed(path):
                     return self.send_error(404)
-                size = os.path.getsize(path)
+                path = os.path.realpath(path)            # yang dibuka = yang diperiksa (tanpa celah symlink)
+                try:
+                    handle = open(path, "rb")
+                    size = os.fstat(handle.fileno()).st_size
+                except OSError:
+                    return self.send_error(404)
+                with handle:
+                    self.respond(handle, path, size, rng=re.match(r"bytes=(\d*)-(\d*)",
+                                                                 self.headers.get("Range", "")))
+
+            def respond(self, handle, path, size, rng):
                 start, end = 0, size - 1
-                rng = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
                 if rng and (rng.group(1) or rng.group(2)):
                     if rng.group(1):
                         start = int(rng.group(1))
@@ -125,15 +134,14 @@ class MediaServer:
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 try:
-                    with open(path, "rb") as f:
-                        f.seek(start)
-                        remaining = end - start + 1
-                        while remaining > 0:
-                            chunk = f.read(min(262144, remaining))
-                            if not chunk:
-                                break
-                            self.wfile.write(chunk)
-                            remaining -= len(chunk)
+                    handle.seek(start)
+                    remaining = end - start + 1
+                    while remaining > 0:
+                        chunk = handle.read(min(262144, remaining))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
                 except (BrokenPipeError, ConnectionResetError):
                     pass
 

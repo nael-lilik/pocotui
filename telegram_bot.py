@@ -329,6 +329,22 @@ LOCAL_API = API_URL != "https://api.telegram.org"
 FILE_LIMIT = (2000 if LOCAL_API else 20) * 1024 * 1024
 ISO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,150}\.(iso|img)$")
 ISO_DOWNLOAD = {"thread": None, "stop": threading.Event(), "name": None, "done": 0, "total": 0}
+ISO_LOCK = threading.Lock()          # cek "sedang mengunduh?" + mulai unduhan harus atomik
+CAMERA_LOCK = threading.Lock()       # /foto bersamaan: satu per satu (kamera tidak saling dimatikan)
+HEARTBEAT = "/run/pocotui-bot.heartbeat" if os.geteuid() == 0 else "/tmp/pocotui-bot.heartbeat"
+
+
+def start_iso_thread(name, args):
+    """Mulai unduhan ISO bila belum ada yang berjalan. None = berhasil, teks = alasan ditolak."""
+    with ISO_LOCK:
+        if ISO_DOWNLOAD["thread"] and ISO_DOWNLOAD["thread"].is_alive():
+            return "Masih mengunduh %s. /iso status atau /iso batal" % ISO_DOWNLOAD["name"]
+        ISO_DOWNLOAD["stop"].clear()
+        thread = threading.Thread(target=iso_download, args=args, daemon=True)
+        ISO_DOWNLOAD["thread"] = thread
+        ISO_DOWNLOAD["name"] = name
+        thread.start()
+    return None
 
 
 def notify(text):
@@ -443,10 +459,9 @@ def handle_document(document, caption=""):
         opener = telegram_file_opener(document["file_id"])
     except (RuntimeError, KeyError) as error:
         return "❌ Gagal mengambil file dari Telegram: %s" % error
-    ISO_DOWNLOAD["stop"].clear()
-    thread = threading.Thread(target=iso_download, args=("telegram", name, sha256, opener), daemon=True)
-    ISO_DOWNLOAD["thread"] = thread
-    thread.start()
+    busy = start_iso_thread(name, ("telegram", name, sha256, opener))
+    if busy:
+        return busy
     return "Menyimpan %s (%s) ke %s%s" % (name, human(size), ISO_DIR, " (diverifikasi SHA-256)" if sha256 else "")
 
 
@@ -518,10 +533,9 @@ def iso_command(text):
         return "❌ %s" % error
     if os.path.exists(os.path.join(ISO_DIR, name)):
         return "%s sudah ada. Hapus dulu: /iso hapus %s" % (name, name)
-    ISO_DOWNLOAD["stop"].clear()
-    thread = threading.Thread(target=iso_download, args=(url, name, sha256), daemon=True)
-    ISO_DOWNLOAD["thread"] = thread
-    thread.start()
+    busy = start_iso_thread(name, (url, name, sha256))
+    if busy:
+        return busy
     return "Mulai mengunduh %s ke %s%s" % (name, ISO_DIR, " (diverifikasi SHA-256)" if sha256 else "") + \
         ("\n⚠️ URL http:// tidak terenkripsi; sertakan SHA-256 untuk memastikan file utuh."
          if url.lower().startswith("http://") and not sha256 else "")
@@ -880,7 +894,8 @@ def volume_command(t):
 
 
 def photo_command():
-    jpeg, error = camera_snapshot()
+    with CAMERA_LOCK:
+        jpeg, error = camera_snapshot()
     if not jpeg:
         return "📷 ❌ %s" % error
     try:
@@ -976,12 +991,13 @@ def main():
                        "reply_markup": keyboard_markup("main")})
     threading.Thread(target=self_check, daemon=True).start()
     while True:
-        try:                               # heartbeat untuk watchdog (deteksi loop polling macet)
-            with open("/run/pocotui-bot.heartbeat" if os.geteuid() == 0 else "/tmp/pocotui-bot.heartbeat", "w") as f:
-                f.write(str(int(time.time())))
-        except OSError:
-            pass
         res = tg("getUpdates", {"offset": OFFSET, "timeout": 25})
+        if res.get("ok"):                  # heartbeat untuk watchdog: hanya saat polling benar-benar berhasil
+            try:
+                with open(HEARTBEAT, "w") as f:
+                    f.write(str(int(time.time())))
+            except OSError:
+                pass
         if res.get("ok"):
             for u in res.get("result", []):
                 OFFSET = u["update_id"] + 1
@@ -1011,5 +1027,17 @@ def main():
         time.sleep(1)
 
 
+def remove_heartbeat(*_args):
+    """Bot dihentikan dengan benar: watchdog tidak menghidupkannya lagi."""
+    try:
+        os.unlink(HEARTBEAT)
+    except OSError:
+        pass
+    raise SystemExit(0)
+
+
 if __name__ == "__main__":
+    import signal
+    signal.signal(signal.SIGTERM, remove_heartbeat)
+    signal.signal(signal.SIGINT, remove_heartbeat)
     main()

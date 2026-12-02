@@ -9,7 +9,8 @@ import re
 import shutil
 import subprocess
 
-NAME_RE = re.compile(r"^[a-z0-9][a-z0-9+._-]{0,99}$")
+# Harus diakhiri huruf/angka: di apt, "paket-" berarti HAPUS dan "paket+" berarti pasang.
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9+._-]{0,98}[a-z0-9]$|^[a-z0-9]$")
 PROTECTED = {
     "python3", "hostapd", "dnsmasq", "iptables", "nftables", "iproute2", "iw", "openssh", "openssh-server",
     "dropbear", "apk-tools", "busybox", "musl", "alpine-base", "alpine-baselayout", "openrc", "sudo", "doas",
@@ -152,7 +153,8 @@ def refresh(runner=run):
 def install(name, runner=run):
     name = validate(name)
     pm = manager()
-    cmd = ["apk", "add", "--no-cache", name] if pm == "apk" else ["apt-get", "install", "-y", "-qq", name]
+    cmd = ["apk", "add", "--no-cache", name] if pm == "apk" else \
+        ["apt-get", "install", "-y", "-qq", "--no-remove", name]
     rc, out = runner(cmd, timeout=1800)
     if rc:
         raise PackageError(out[-300:] or "gagal memasang %s" % name)
@@ -162,6 +164,13 @@ def install(name, runner=run):
 def remove(name, runner=run):
     name = validate(name, removing=True)
     pm = manager()
+    if pm == "apt":
+        # apt menghapus juga paket yang bergantung padanya: tolak bila lebih dari paket itu sendiri.
+        rc, out = runner(["apt-get", "remove", "-s", name], timeout=120)
+        removed = re.findall(r"^Remv (\S+)", out, re.M)
+        extra = [p for p in removed if p != name]
+        if extra:
+            raise PackageError("menghapus %s juga menghapus: %s; dibatalkan" % (name, ", ".join(extra[:8])))
     cmd = ["apk", "del", name] if pm == "apk" else ["apt-get", "remove", "-y", "-qq", name]
     rc, out = runner(cmd, timeout=600)
     if rc:
