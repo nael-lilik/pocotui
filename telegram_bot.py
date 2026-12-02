@@ -13,47 +13,14 @@ import time
 import urllib.parse
 import urllib.request
 
-PROJECT_ENV_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
-ENV_FILE = os.environ.get("POCOTUI_ENV_FILE") or (
-    PROJECT_ENV_FILE if os.path.isfile(PROJECT_ENV_FILE) else "/etc/pocotui/.env"
-)
-
-
-def read_env_file():
-    values = {}
-    try:
-        with open(ENV_FILE) as f:
-            for number, line in enumerate(f, 1):
-                line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                if line.startswith("export "):
-                    line = line[7:].lstrip()
-                if "=" not in line:
-                    raise ValueError("%s:%d: expected KEY=VALUE" % (ENV_FILE, number))
-                key, raw_value = line.split("=", 1)
-                key = key.strip()
-                if not key or not (key[0].isalpha() or key[0] == "_") or not all(
-                        c.isalnum() or c == "_" for c in key):
-                    raise ValueError("%s:%d: invalid environment variable name" % (ENV_FILE, number))
-                try:
-                    parts = shlex.split(raw_value, comments=True)
-                except ValueError as e:
-                    raise ValueError("%s:%d: %s" % (ENV_FILE, number, e)) from e
-                if len(parts) > 1:
-                    raise ValueError("%s:%d: quote values containing spaces" % (ENV_FILE, number))
-                values[key] = parts[0] if parts else ""
-    except FileNotFoundError:
-        return values
-    return values
-
-
-def load_env():
-    for key, value in read_env_file().items():
-        os.environ.setdefault(key, value)
-
-
-load_env()
+# .env dimuat dengan loader yang sama seperti TUI/dashboard (urutan & aturan identik).
+try:
+    from pocotui_env import load_project_env
+except ImportError:
+    import sys as _sys
+    _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from pocotui_env import load_project_env
+ENV_FILE = load_project_env() or "/etc/pocotui/.env"
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")

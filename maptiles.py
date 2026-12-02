@@ -221,7 +221,32 @@ def render_svg(points, width=800, height=420, zoom=None, fetch=True, budget=6.0)
     return svg, {"zoom": zoom, "tiles": len(tiles), "missing": len(tiles) - len(images)}
 
 
-def prefetch(lat, lon, radius_km=2.0, zooms=range(10, 17), limit=PREFETCH_LIMIT, delay=0.05, progress=None):
+RADIUS_CHOICES = [1, 2, 5, 10, 25, 50]
+
+
+def prefetch_zooms(radius_km):
+    """Radius besar = zoom maksimum lebih rendah, agar jumlah tile tetap wajar (kebijakan tile OSM)."""
+    if radius_km <= 2:
+        return range(10, 17)
+    if radius_km <= 5:
+        return range(10, 16)
+    if radius_km <= 10:
+        return range(9, 15)
+    return range(8, 14)                  # 25-50 km: sampai zoom 13 (jalan utama & nama tempat)
+
+
+def estimate_tiles(lat, radius_km, zooms=None):
+    zooms = zooms or prefetch_zooms(radius_km)
+    total = 0
+    for zoom in zooms:
+        span = 2 * radius_km / (40075.0 * max(0.1, math.cos(math.radians(lat))) / 2 ** zoom)
+        total += int(span + 2) * int(2 * radius_km / (40075.0 / 2 ** zoom) + 2)
+    return total
+
+
+def prefetch(lat, lon, radius_km=2.0, zooms=None, limit=None, delay=0.05, progress=None):
+    zooms = zooms or prefetch_zooms(radius_km)
+    limit = limit or (PREFETCH_LIMIT if radius_km <= 5 else 1200)
     """Simpan tile area sekitar posisi untuk dipakai offline (dibatasi agar sopan ke server tile)."""
     wanted = []
     for zoom in zooms:

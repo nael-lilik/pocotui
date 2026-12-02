@@ -104,6 +104,14 @@ atau `pocotui-dashboard.service` di systemd), bind ke `127.0.0.1:7890`. Kendalik
 
 ## Konfigurasi `.env`
 
+> **`.env` vs `config.json`** — `/etc/pocotui/.env` berisi rahasia & infrastruktur (token Telegram, sandi
+> dashboard/kamera, port, TLS, APN, Redis, GPS) dan hanya dibaca saat program mulai. `/etc/pocotui/config.json` berisi
+> pengaturan yang diubah dari TUI/dashboard (WiFi/hotspot, kamera, CCTV, multi-guna, dll.) dan selalu menang.
+> `HOTSPOT_SSID`, `HOTSPOT_PASSWORD`, `CAMERA_WIDTH/HEIGHT/FPS/QUALITY/BACKEND` di `.env` hanya **nilai awal** saat
+> `config.json` belum punya pengaturan itu. Hanya **satu** `.env` yang dimuat (urutan: `POCOTUI_ENV_FILE`,
+> `<folder program>/.env`, `/etc/pocotui/.env`, `./.env`). Lihat file yang benar-benar dipakai di TUI (Sistem >
+> Sumber konfigurasi) atau dashboard (Pengaturan > Sistem & daya).
+
 POCO-TUI membaca `.env` dari direktori program, `/etc/pocotui/.env`, lalu direktori kerja (yang terakhir
 hanya jika milik root/pengguna sendiri dan tidak bisa ditulis orang lain). `POCOTUI_ENV_FILE` menunjuk file
 lain. Contoh lengkap ada di [`.env.example`](.env.example). Batasi akses dengan `chmod 600` dan jangan
@@ -219,7 +227,7 @@ untuk root pakai `sudo`/`doas` setelah login. `ttyd` dipasang bersama paket kios
   membaca stream memakai user/sandi webcam, jadi tidak ada login kamera terpisah. Banyak viewer bisa menonton bersamaan.
 - Tab **🗺️ Peta** (juga dashboard > Monitor > GPS & Peta): peta OpenStreetMap dengan lintasan dan posisi GPS. Tile yang
   pernah tampil **disimpan di HP** (`/var/lib/pocotui/tiles`) dan dipakai lagi saat offline; tombol **Simpan peta
-  sekitar** mengunduh area 1/2/5 km (maks. 400 tile) untuk perjalanan tanpa sinyal. Opsi `.env`: `MAP_TILE_URL`,
+  sekitar** mengunduh area 1/2/5/10/25/50 km (radius besar memakai zoom lebih rendah: 50 km = zoom 8–13, ±650 tile) untuk perjalanan tanpa sinyal. Opsi `.env`: `MAP_TILE_URL`,
   `MAP_ONLINE=0` (hanya cache), `MAP_CACHE_MB` (default 300), `MAP_TILE_DIR`.
 
 ### Perawatan & keamanan
