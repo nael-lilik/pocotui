@@ -308,6 +308,20 @@ Beranda kiosk punya grid **Aplikasi web** (YouTube, Google, WhatsApp, Maps, Spot
 tambah/hapus lewat **✏️ Kelola pintasan** (URL http/https). Di layar HP situs terbuka sebagai tab sway: ketuk judul
 tab untuk kembali ke dashboard, **VOL−** menutup situs yang sedang tampil (dashboard sendiri tidak ikut tertutup).
 
+### Bot Telegram lanjutan
+
+| Perintah | Fungsi |
+|---|---|
+| `/panel` | **Panel kendali live** (satu pesan yang diperbarui): status, tombol nyala/matikan/restart hotspot, blokir iklan, CCTV, klien, QR WiFi, foto, lokasi, daya |
+| `/hotspot on\|off\|restart` | Kendali hotspot lewat TUI (firewall/failover tetap dijaga TUI) |
+| `/klien` | Daftar perangkat dengan tombol **✂️ Putuskan / ⛔ Blokir / 🐢 batas kecepatan** per perangkat |
+| `/wifi` | Gambar **QR WiFi** + SSID/sandi |
+| `/lokasi` | Lokasi GPS sebagai peta Telegram |
+| `/laporan` · `/laporan 07:00` · `/laporan off` | Laporan (status, data, server, SMS belum dibaca) sekarang / **tiap hari** pada jam itu |
+| `/daya` | Reboot / matikan HP dengan konfirmasi tombol (token sekali pakai, 60 detik) |
+
+Semua tombol divalidasi ulang dan hanya untuk pemilik bot (chat/pengirim yang diizinkan).
+
 ### Mode jam di kiosk
 
 Tab **🕒 Jam**: jam besar dengan detik, tanggal, cuaca saat ini (Open-Meteo, tanpa API key; lokasi dari GPS atau
